@@ -49,9 +49,13 @@ for nom, d in S["materiaux"].items():
     if d.get("velours"):
         p.inputs["Sheen Weight"].default_value = d["velours"]
         p.inputs["Sheen Roughness"].default_value = 0.4
+        # reflet teinté de la couleur de base : un reflet blanc délavait les fourrures vives
+        p.inputs["Sheen Tint"].default_value = (*[0.35 + 0.65 * c for c in d["couleur"]], 1.0)
     if d.get("sous_surface"):
         p.inputs["Subsurface Weight"].default_value = d["sous_surface"]
-        p.inputs["Subsurface Radius"].default_value = (1.0, 0.45, 0.3)
+        # diffusion à la teinte de la matière : un rayon fixe rouge rosissait les oranges
+        cm = max(max(d["couleur"]), 1e-4)
+        p.inputs["Subsurface Radius"].default_value = tuple(0.15 + 0.85 * c / cm for c in d["couleur"])
         p.inputs["Subsurface Scale"].default_value = 0.02
     if d.get("variation") or d.get("relief"):
         coord = nt.new("ShaderNodeTexCoord")
@@ -389,6 +393,10 @@ centre = (lo + hi) / 2 if total else np.zeros(3)
 R = max(float(np.linalg.norm(hi - lo)) / 2, 1e-3) if total else 1.0
 ST = S["rendu"]
 STUDIO = ST.get("studio", True) and total
+# Étalonnage (sphères témoins, tonalité fidèle) : la face éclairée d'une matière mate rend sa couleur de base,
+# l'ombre propre descend vers la moitié. Plus fort, les couleurs vives virent au pastel.
+FORCE_CLE = 8.0
+FORCE_MONDE = 0.3
 monde = bpy.data.worlds.new("monde")
 sc.world = monde
 monde.color = (0.05, 0.05, 0.055)
@@ -396,7 +404,7 @@ if monde.node_tree is None:
     monde.use_nodes = True
 fond = next(n for n in monde.node_tree.nodes if n.type == "BACKGROUND")
 fond.inputs["Color"].default_value = (*ST["ambiance"], 1.0)
-fond.inputs["Strength"].default_value = 0.6 if STUDIO else 1.0
+fond.inputs["Strength"].default_value = FORCE_MONDE if STUDIO else 1.0
 
 # Gréement : lumières et fond tournent avec la caméra, pour que chaque vue soit éclairée comme une photo produit
 # (clé chaude à gauche, débouché froid à droite, contre-jour qui détache la silhouette du fond).
@@ -420,7 +428,7 @@ for i, l in enumerate(lumieres):
         d = 3.0 * R
         az, el = math.radians(l["azimut"]), math.radians(l["elevation"])
         lo_.location = Vector(centre) + d * Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
-        li.energy = 80.0 * d * d * l["part"]
+        li.energy = FORCE_CLE * d * d * l["part"]
         li.size = (1.6 if i == 0 else 1.2) * R
         li.color = TEINTES[i % 3]
         vise(lo_, centre)
@@ -567,8 +575,10 @@ else:
             setattr(ee, k, v)
         except Exception:
             pass
-if moteur != "apercu":
-    # AgX à contraste moyen-fort : des couleurs franches sans blancs brûlés (le « Standard » délave tout)
+# Tonalité : « fidele » (Standard) rend chaque couleur de base telle que choisie, ce qu'il faut pour coller
+# à une palette ou à une référence dessinée ; « cinema » (AgX) adoucit les hautes lumières mais délave
+# les couleurs vives (un orange vif sort pêche, un rouge sort rose).
+if ST.get("tonalite") == "cinema" and moteur != "apercu":
     sc.view_settings.view_transform = "AgX"
     for look in ("AgX - Medium High Contrast", "Medium High Contrast"):
         try:
@@ -576,6 +586,10 @@ if moteur != "apercu":
             break
         except Exception:
             continue
+else:
+    sc.view_settings.view_transform = "Standard"
+    sc.view_settings.look = "None"
+sc.view_settings.exposure = ST.get("exposition", 0.0)
 if ST.get("contour"):
     # Trait de contour du modèle seul (Freestyle), pour un style dessiné ou cel-shading
     r.use_freestyle = True

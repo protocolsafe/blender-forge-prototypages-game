@@ -106,9 +106,11 @@ La variation, le relief, le velours et la sous-surface se voient au rendu. Un ex
 **Rendu** (`rendu`) :
 - `studio` (par défaut `true`) : un fond de studio sans angle reçoit l'ombre portée, et l'éclairage tourne avec chaque vue (clé chaude, débouché froid, contre-jour). Chaque vue est cadrée au plus juste : le modèle remplit 82 % de l'image. Avec `false`, les vues sont détourées (fond transparent, `sol` pour une ombre) ;
 - `fond` et `ambiance` en `"#rrggbb"` : une teinte claire et chaude (`"#e9dcc8"`) sert à peu près tout ;
-- `contour` : `true` dessine le trait de silhouette du modèle, pour un style illustré ou cel-shading proche d'une référence dessinée.
+- `contour` : `true` dessine le trait de silhouette du modèle, pour un style illustré ou cel-shading proche d'une référence dessinée ;
+- `tonalite` : `"fidele"` (par défaut) rend chaque couleur de base telle que choisie, pour coller à une palette ou à une référence ; `"cinema"` (AgX) adoucit les hautes lumières d'une scène réaliste, mais pâlit les couleurs vives dès qu'elles sont trop éclairées ;
+- `exposition` : de -4 à 4 diaphragmes (0 par défaut). Si les couleurs vives sortent pâles ou pastel, baisse-la (-0,5 ou -1) au lieu de foncer les couleurs de base : elles doivent rester celles de la palette, pour l'export.
 
-Le rendu passe par AgX à contraste moyen-fort, qui donne des couleurs franches sans blancs brûlés.
+L'éclairage studio par défaut est étalonné : la face éclairée d'une matière mate rend sa couleur de base. Tes propres `lumieres` ne le sont pas : compare la couleur rendue à la couleur voulue et règle `exposition`.
 
 **Lumières** : sans `lumieres`, un éclairage studio à trois points est calé sur la taille du modèle. Sinon, chaque lumière se décrit ainsi : `{type: soleil|point|zone|spot, puissance (W), position, cible ou rotation, couleur, taille}`.
 

@@ -749,7 +749,19 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
             n["rendu"] = json!({"fond": fl, "fond_srgb": fs, "ambiance": al,
                 "sol": r["sol"].as_bool().unwrap_or(false),
                 "studio": r["studio"].as_bool().unwrap_or(true),
-                "contour": r["contour"].as_bool().unwrap_or(false)});
+                "contour": r["contour"].as_bool().unwrap_or(false),
+                "exposition": nombre(r.get("exposition")).unwrap_or(0.0),
+                "tonalite": r["tonalite"].as_str().unwrap_or("fidele")});
+            if r.get("exposition").is_some()
+                && !nombre(r.get("exposition")).is_some_and(|x| (-4.0..=4.0).contains(&x))
+            {
+                c.err("« rendu » : « exposition » entre -4 et 4 (en diaphragmes)".into());
+            }
+            if r.get("tonalite").is_some()
+                && !matches!(r["tonalite"].as_str(), Some("fidele" | "cinema"))
+            {
+                c.err("« rendu » : « tonalite » \"fidele\" ou \"cinema\"".into());
+            }
             for k in ["sol", "studio", "contour"] {
                 if r.get(k).is_some_and(|v| !v.is_boolean()) {
                     c.err(format!("« rendu » : « {k} » true ou false"));
@@ -1194,6 +1206,23 @@ mod tests {
         assert!(c.erreurs.is_empty(), "{:?}", c.erreurs);
         assert_eq!(n["materiaux"]["bois"]["rugosite"], 0.5);
         assert_eq!(n["rendu"]["sol"], false);
+        assert_eq!(n["rendu"]["tonalite"], "fidele");
+        assert_eq!(n["rendu"]["exposition"], 0.0);
+    }
+
+    #[test]
+    fn rendu_tonalite_et_exposition() {
+        let objets = json!([{"nom": "a", "forme": "cube", "taille": [1, 1, 1], "materiau": "bois"}]);
+        let mut s = scene(objets.clone());
+        s["rendu"] = json!({"tonalite": "cinema", "exposition": -0.5});
+        let (c, n) = verifie_scene(&s);
+        assert!(c.erreurs.is_empty(), "{:?}", c.erreurs);
+        assert_eq!(n["rendu"]["tonalite"], "cinema");
+        assert_eq!(n["rendu"]["exposition"], -0.5);
+        let mut s = scene(objets);
+        s["rendu"] = json!({"tonalite": "agx", "exposition": 9});
+        let (c, _) = verifie_scene(&s);
+        assert_eq!(c.erreurs.len(), 2, "{:?}", c.erreurs);
     }
 
     #[test]
