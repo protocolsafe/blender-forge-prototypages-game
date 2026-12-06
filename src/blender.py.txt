@@ -1,0 +1,486 @@
+# Programme Blender embarqué par forge (include_str!) : jamais lancé à la main, jamais publié comme .py.
+# Il lit la scène normalisée par forge (couleurs déjà linéaires, valeurs déjà vérifiées) et ne fait confiance à rien d'autre.
+import bpy, bmesh, json, math, os, sys
+import numpy as np
+from mathutils import Vector
+
+S = json.load(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8"))
+F = S["_forge"]
+SORTIE = F["sortie"]
+BASE = F["base"]
+
+
+def log(*a):
+    print("FORGE:", *a, flush=True)
+
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.unit_settings.system = "METRIC"
+col_modele = bpy.data.collections.new("modele")
+col_outils = bpy.data.collections.new("outils")
+col_studio = bpy.data.collections.new("studio")
+for c in (col_modele, col_outils, col_studio):
+    sc.collection.children.link(c)
+
+# ---------- matériaux ----------
+MATS = {}
+for nom, d in S["materiaux"].items():
+    m = bpy.data.materials.new(nom)
+    if m.node_tree is None:
+        m.use_nodes = True
+    p = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    p.inputs["Base Color"].default_value = (*d["couleur"], 1.0)
+    p.inputs["Roughness"].default_value = d["rugosite"]
+    p.inputs["Metallic"].default_value = d["metal"]
+    p.inputs["Transmission Weight"].default_value = d["transmission"]
+    if d.get("emission"):
+        p.inputs["Emission Color"].default_value = (*d["emission"], 1.0)
+        p.inputs["Emission Strength"].default_value = d["force_emission"]
+    if d["alpha"] < 1.0:
+        p.inputs["Alpha"].default_value = d["alpha"]
+        try:
+            m.surface_render_method = "BLENDED"
+        except Exception:
+            pass
+    m.diffuse_color = (*d["couleur"], d["alpha"])
+    m.roughness = d["rugosite"]
+    m.metallic = d["metal"]
+    MATS[nom] = m
+
+
+# ---------- formes ----------
+def echelle(bm, t):
+    for v in bm.verts:
+        v.co.x *= t[0]
+        v.co.y *= t[1]
+        v.co.z *= t[2]
+
+
+def depuis_objet(src):
+    """Maillage évalué d'une courbe ou de métaboules, puis l'objet source supprimé."""
+    sc.collection.objects.link(src)
+    bpy.context.view_layer.update()
+    me = bpy.data.meshes.new_from_object(src.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    donnees = src.data
+    bpy.data.objects.remove(src)
+    if isinstance(donnees, bpy.types.Curve):
+        bpy.data.curves.remove(donnees)
+    else:
+        bpy.data.metaballs.remove(donnees)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    return bm
+
+
+def forme(o):
+    f, t, seg = o["forme"], o.get("taille", [1, 1, 1]), o.get("segments", 32)
+    bm = bmesh.new()
+    if f == "cube":
+        bmesh.ops.create_cube(bm, size=1.0)
+        echelle(bm, t)
+    elif f == "plan":
+        bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=0.5)
+        echelle(bm, [t[0], t[1], 1])
+    elif f == "sphere":
+        bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=max(seg // 2, 3), radius=0.5)
+        echelle(bm, t)
+    elif f == "icosphere":
+        bmesh.ops.create_icosphere(bm, subdivisions=o.get("niveaux", 3), radius=0.5)
+        echelle(bm, t)
+    elif f in ("cylindre", "cone"):
+        haut = 0.5 if f == "cylindre" else 0.5 * o.get("sommet", 0.0)
+        bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=seg, radius1=0.5, radius2=haut, depth=1.0)
+        echelle(bm, t)
+        if haut == 0.0:
+            bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-7)
+    elif f == "tore":
+        R, r = o["rayons"]
+        s2 = o.get("segments_section", max(seg // 2, 3))
+        anneau = []
+        for i in range(seg):
+            a = 2 * math.pi * i / seg
+            anneau.append([bm.verts.new(((R + r * math.cos(2 * math.pi * j / s2)) * math.cos(a),
+                                         (R + r * math.cos(2 * math.pi * j / s2)) * math.sin(a),
+                                         r * math.sin(2 * math.pi * j / s2))) for j in range(s2)])
+        for i in range(seg):
+            for j in range(s2):
+                a, b = anneau[i], anneau[(i + 1) % seg]
+                bm.faces.new((a[j], b[j], b[(j + 1) % s2], a[(j + 1) % s2]))
+    elif f == "profil":
+        p = o["profondeur"]
+        vs = [bm.verts.new((x, y, -p / 2)) for x, y in o["points"]]
+        face = bm.faces.new(vs)
+        r = bmesh.ops.extrude_face_region(bm, geom=[face])
+        bmesh.ops.translate(bm, vec=(0, 0, p), verts=[e for e in r["geom"] if isinstance(e, bmesh.types.BMVert)])
+    elif f == "revolution":
+        vs = [bm.verts.new((r, 0, z)) for r, z in o["points"]]
+        es = [bm.edges.new((vs[i], vs[i + 1])) for i in range(len(vs) - 1)]
+        bmesh.ops.spin(bm, geom=vs + es, axis=(0, 0, 1), cent=(0, 0, 0), angle=2 * math.pi, steps=seg, use_merge=True)
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)
+    elif f == "tube":
+        cu = bpy.data.curves.new(o["nom"] + "_courbe", "CURVE")
+        cu.dimensions = "3D"
+        cu.bevel_depth = o["rayon"]
+        cu.bevel_resolution = max(seg // 8, 2)
+        cu.resolution_u = 12
+        cu.use_fill_caps = True
+        pts = o["chemin"]
+        if o.get("anguleux"):
+            sp = cu.splines.new("POLY")
+            sp.points.add(len(pts) - 1)
+            for q, c in zip(sp.points, pts):
+                q.co = (*c, 1.0)
+        else:
+            sp = cu.splines.new("BEZIER")
+            sp.bezier_points.add(len(pts) - 1)
+            for q, c in zip(sp.bezier_points, pts):
+                q.co = c
+                q.handle_left_type = q.handle_right_type = "AUTO"
+        sp.use_cyclic_u = bool(o.get("ferme"))
+        bm.free()
+        bm = depuis_objet(bpy.data.objects.new(o["nom"] + "_courbe", cu))
+    elif f == "metaboules":
+        mb = bpy.data.metaballs.new(o["nom"] + "_mb")
+        mb.resolution = mb.render_resolution = o.get("resolution", 0.02)
+        for b in o["boules"]:
+            e = mb.elements.new()
+            e.co = b["position"]
+            e.radius = b["rayon"]
+            if b.get("taille"):
+                e.type = "ELLIPSOID"
+                e.size_x, e.size_y, e.size_z = b["taille"]
+        bm.free()
+        bm = depuis_objet(bpy.data.objects.new("mb" + str(len(bpy.data.metaballs)) + "x" + o["nom"], mb))
+    elif f == "maillage":
+        vs = [bm.verts.new(c) for c in o["sommets"]]
+        for fa in o["faces"]:
+            bm.faces.new([vs[i] for i in fa])
+    if o.get("decale"):
+        bmesh.ops.translate(bm, vec=o["decale"], verts=bm.verts)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new(o["nom"])
+    bm.to_mesh(me)
+    bm.free()
+    return me
+
+
+OBJ = {}
+for o in S["objets"]:
+    me = forme(o)
+    if o.get("materiau"):
+        me.materials.append(MATS[o["materiau"]])
+    lisse = o.get("lisse", True)
+    if lisse is not False and f"{o['forme']}" != "plan":
+        me.shade_smooth()
+        me.set_sharp_from_angle(angle=math.radians(30.0 if lisse is True else lisse))
+    ob = bpy.data.objects.new(o["nom"], me)
+    ob.location = o.get("position", [0, 0, 0])
+    ob.rotation_euler = [math.radians(a) for a in o.get("rotation", [0, 0, 0])]
+    (col_outils if o.get("outil") else col_modele).objects.link(ob)
+    if o.get("outil"):
+        ob.hide_render = True
+        ob.display_type = "WIRE"
+    OBJ[o["nom"]] = ob
+
+for o in S["objets"]:
+    if o.get("parent"):
+        OBJ[o["nom"]].parent = OBJ[o["parent"]]
+
+# ---------- modificateurs ----------
+AXE = {"x": 0, "y": 1, "z": 2}
+for o in S["objets"]:
+    ob = OBJ[o["nom"]]
+    for i, m in enumerate(o.get("modifs", [])):
+        t, nm = m["type"], f"{i:02d}_{m['type']}"
+        if t == "biseau":
+            md = ob.modifiers.new(nm, "BEVEL")
+            md.width = m["largeur"]
+            md.segments = m.get("segments", 3)
+            md.limit_method = "ANGLE"
+        elif t == "subdivision":
+            md = ob.modifiers.new(nm, "SUBSURF")
+            md.levels = md.render_levels = m["niveaux"]
+        elif t == "miroir":
+            md = ob.modifiers.new(nm, "MIRROR")
+            for k in range(3):
+                md.use_axis[k] = "xyz"[k] in m["axes"]
+            md.use_clip = md.use_mirror_merge = True
+        elif t == "reseau":
+            md = ob.modifiers.new(nm, "ARRAY")
+            md.count = m["nombre"]
+            md.use_relative_offset = False
+            md.use_constant_offset = True
+            md.constant_offset_displace = m["pas"]
+        elif t == "reseau_circulaire":
+            pivot = bpy.data.objects.new(o["nom"] + "_pivot", None)
+            col_outils.objects.link(pivot)
+            pivot.parent = ob
+            r = [0.0, 0.0, 0.0]
+            r[AXE[m.get("axe", "z")]] = 2 * math.pi / m["nombre"]
+            pivot.rotation_euler = r
+            md = ob.modifiers.new(nm, "ARRAY")
+            md.count = m["nombre"]
+            md.use_relative_offset = False
+            md.use_object_offset = True
+            md.offset_object = pivot
+        elif t == "booleen":
+            md = ob.modifiers.new(nm, "BOOLEAN")
+            md.operation = {"difference": "DIFFERENCE", "union": "UNION", "intersection": "INTERSECT"}[m["operation"]]
+            md.object = OBJ[m["objet"]]
+            md.solver = "EXACT"
+        elif t == "epaisseur":
+            md = ob.modifiers.new(nm, "SOLIDIFY")
+            md.thickness = m["valeur"]
+            md.offset = m.get("decalage", -1.0)
+        elif t == "deformation":
+            md = ob.modifiers.new(nm, "SIMPLE_DEFORM")
+            g = m["genre"]
+            md.deform_method = {"torsion": "TWIST", "courbure": "BEND", "effilement": "TAPER", "etirement": "STRETCH"}[g]
+            if g in ("torsion", "courbure"):
+                md.angle = math.radians(m["angle"])
+            else:
+                md.factor = m["facteur"]
+            md.deform_axis = m.get("axe", "z").upper()
+        elif t == "decimation":
+            md = ob.modifiers.new(nm, "DECIMATE")
+            md.ratio = m["ratio"]
+        elif t == "remaillage":
+            md = ob.modifiers.new(nm, "REMESH")
+            md.mode = "VOXEL"
+            md.voxel_size = m["taille"]
+        elif t == "deplacement":
+            tx = bpy.data.textures.new(nm, {"nuages": "CLOUDS", "voronoi": "VORONOI"}[m.get("texture", "nuages")])
+            tx.noise_scale = m.get("echelle", 0.25)
+            md = ob.modifiers.new(nm, "DISPLACE")
+            md.texture = tx
+            md.strength = m["force"]
+        elif t == "soudure":
+            md = ob.modifiers.new(nm, "WELD")
+            md.merge_threshold = m.get("distance", 0.0001)
+
+bpy.context.view_layer.update()
+MODELE = [OBJ[o["nom"]] for o in S["objets"] if not o.get("outil")]
+
+# ---------- rapport ----------
+dg = bpy.context.evaluated_depsgraph_get()
+lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+rapport = {"blender": bpy.app.version_string, "objets": [], "fichiers": [], "vues": []}
+total = 0
+for ob in MODELE:
+    oe = ob.evaluated_get(dg)
+    me = oe.to_mesh()
+    me.calc_loop_triangles()
+    n = len(me.loop_triangles)
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    if len(co):
+        mw = np.array(oe.matrix_world)
+        w = co @ mw[:3, :3].T + mw[:3, 3]
+        lo, hi = np.minimum(lo, w.min(0)), np.maximum(hi, w.max(0))
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    ouverts = sum(1 for e in bm.edges if len(e.link_faces) != 2)
+    plates = sum(1 for f in bm.faces if f.calc_area() < 1e-12)
+    bm.free()
+    oe.to_mesh_clear()
+    total += n
+    rapport["objets"].append({"nom": ob.name, "triangles": n, "aretes_non_manifold": ouverts, "faces_degenerees": plates,
+                              "materiau": ob.data.materials[0].name if ob.data.materials else None})
+rapport["triangles"] = total
+rapport["dimensions"] = [float(x) for x in (hi - lo)] if total else [0.0, 0.0, 0.0]
+rapport["min"] = [float(x) for x in lo] if total else [0.0, 0.0, 0.0]
+
+# ---------- fichiers ----------
+os.makedirs(SORTIE, exist_ok=True)
+chemin = os.path.join(SORTIE, BASE + ".blend")
+bpy.context.preferences.filepaths.save_version = 0  # pas de copie .blend1 à côté
+bpy.ops.wm.save_as_mainfile(filepath=chemin, compress=True, copy=True)
+rapport["fichiers"].append(chemin)
+bpy.ops.object.select_all(action="DESELECT")
+for ob in MODELE:
+    ob.select_set(True)
+if MODELE:
+    bpy.context.view_layer.objects.active = MODELE[0]
+for fmt in F["formats"]:
+    chemin = os.path.join(SORTIE, BASE + "." + fmt)
+    if fmt == "glb":
+        bpy.ops.export_scene.gltf(filepath=chemin, export_format="GLB", use_selection=True, export_apply=True)
+    elif fmt == "stl":
+        bpy.ops.wm.stl_export(filepath=chemin, export_selected_objects=True, apply_modifiers=True)
+    elif fmt == "obj":
+        bpy.ops.wm.obj_export(filepath=chemin, export_selected_objects=True, apply_modifiers=True)
+    elif fmt == "fbx":
+        bpy.ops.export_scene.fbx(filepath=chemin, use_selection=True, use_mesh_modifiers=True)
+    rapport["fichiers"].append(chemin)
+
+
+# ---------- studio : lumières, caméra, rendus ----------
+def vise(ob, cible):
+    ob.rotation_euler = (Vector(cible) - ob.location).to_track_quat("-Z", "Y").to_euler()
+
+
+centre = (lo + hi) / 2 if total else np.zeros(3)
+R = max(float(np.linalg.norm(hi - lo)) / 2, 1e-3) if total else 1.0
+ST = S["rendu"]
+monde = bpy.data.worlds.new("monde")
+sc.world = monde
+monde.color = (0.05, 0.05, 0.055)
+if monde.node_tree is None:
+    monde.use_nodes = True
+fond = next(n for n in monde.node_tree.nodes if n.type == "BACKGROUND")
+fond.inputs["Color"].default_value = (*ST["ambiance"], 1.0)
+fond.inputs["Strength"].default_value = 1.0
+
+TYPES = {"soleil": "SUN", "point": "POINT", "zone": "AREA", "spot": "SPOT"}
+lumieres = S.get("lumieres") or [
+    {"type": "zone", "azimut": -40, "elevation": 45, "part": 1.0},
+    {"type": "zone", "azimut": 55, "elevation": 20, "part": 0.35},
+    {"type": "zone", "azimut": 165, "elevation": 50, "part": 0.7},
+]
+for i, l in enumerate(lumieres):
+    li = bpy.data.lights.new(f"lumiere_{i}", TYPES[l["type"]])
+    lo_ = bpy.data.objects.new(li.name, li)
+    col_studio.objects.link(lo_)
+    if "part" in l:
+        d = 3.0 * R
+        az, el = math.radians(l["azimut"]), math.radians(l["elevation"])
+        lo_.location = Vector(centre) + d * Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
+        li.energy = 80.0 * d * d * l["part"]
+        li.size = 1.2 * R
+        vise(lo_, centre)
+    else:
+        lo_.location = l.get("position", [0, 0, 0])
+        li.energy = l["puissance"]
+        li.color = l.get("couleur", [1, 1, 1])
+        if l.get("cible") is not None:
+            vise(lo_, l["cible"])
+        else:
+            lo_.rotation_euler = [math.radians(a) for a in l.get("rotation", [0, 0, 0])]
+        if l["type"] in ("zone", "point", "spot") and l.get("taille"):
+            li.shadow_soft_size = l["taille"] if l["type"] != "zone" else li.shadow_soft_size
+            if l["type"] == "zone":
+                li.size = l["taille"]
+
+if ST.get("sol") and total:
+    # Cycles : sol capteur d'ombre, invisible sauf l'ombre. EEVEE et aperçu : disque de présentation sous le modèle
+    # (un sol infini y sortirait assombri au loin).
+    bm = bmesh.new()
+    if F["moteur"] == "cycles":
+        bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=R * 40)
+    else:
+        bmesh.ops.create_circle(bm, cap_ends=True, segments=96, radius=R * 1.6)
+    me = bpy.data.meshes.new("sol")
+    bm.to_mesh(me)
+    bm.free()
+    sol = bpy.data.objects.new("sol", me)
+    sol.location = (centre[0], centre[1], lo[2])
+    m = bpy.data.materials.new("sol")
+    if m.node_tree is None:
+        m.use_nodes = True
+    p = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    p.inputs["Base Color"].default_value = (*ST["fond"], 1.0)
+    p.inputs["Roughness"].default_value = 0.9
+    me.materials.append(m)
+    col_studio.objects.link(sol)
+    if F["moteur"] == "cycles":
+        sol.is_shadow_catcher = True
+
+cam_d = bpy.data.cameras.new("camera")
+cam_d.lens = 50
+cam = bpy.data.objects.new("camera", cam_d)
+col_studio.objects.link(cam)
+sc.camera = cam
+fov = min(cam_d.angle_x, cam_d.angle_y)
+dist = R / math.sin(fov / 2) * 1.08
+cam_d.clip_start = max(dist - 3 * R, dist / 1000, 1e-4)
+cam_d.clip_end = dist + 20 * R
+
+r = sc.render
+r.resolution_x = r.resolution_y = F["taille"]
+r.resolution_percentage = 100
+r.film_transparent = True
+r.image_settings.file_format = "PNG"
+r.image_settings.color_mode = "RGBA"
+moteur = F["moteur"]
+if moteur == "apercu":
+    r.engine = "BLENDER_WORKBENCH"
+    sc.display.shading.light = "STUDIO"
+    sc.display.shading.color_type = "MATERIAL"
+    sc.display.shading.show_cavity = True
+elif moteur == "cycles":
+    r.engine = "CYCLES"
+    sc.cycles.samples = F["echantillons"]
+    sc.cycles.use_denoising = True
+    try:
+        pr = bpy.context.preferences.addons["cycles"].preferences
+        for t in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+            try:
+                pr.compute_device_type = t
+                pr.get_devices()
+                if any(d.type == t for d in pr.devices):
+                    for d in pr.devices:
+                        d.use = d.type == t
+                    sc.cycles.device = "GPU"
+                    break
+            except Exception:
+                continue
+    except Exception:
+        pass
+else:
+    r.engine = "BLENDER_EEVEE"
+    try:
+        sc.eevee.taa_render_samples = F["echantillons"]
+    except Exception:
+        pass
+rapport["moteur"] = r.engine
+
+VUES = {"trois-quarts": (35, 20), "face": (0, 4), "profil": (90, 4), "dessus": (0, 89.5), "arriere": (180, 4),
+        "trois-quarts-arriere": (215, 20), "dessous": (0, -89.5)}
+if total and F["vues"]:
+    for v in F["vues"]:
+        az, el = (math.radians(x) for x in VUES[v])
+        cam.location = Vector(centre) + dist * Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
+        vise(cam, centre)
+        r.filepath = os.path.join(SORTIE, f"{BASE}-{v}.png")
+        bpy.ops.render.render(write_still=True)
+        rapport["vues"].append(r.filepath)
+        log("vue", v)
+
+    # planche : vues posées sur le fond, et la référence en premier si elle est donnée
+    T = F["taille"]
+    cases = []
+    if F.get("reference"):
+        im = bpy.data.images.load(F["reference"])
+        w, h = im.size
+        k = T / max(w, h)
+        im.scale(max(int(w * k), 1), max(int(h * k), 1))
+        cases.append(im)
+    for p in rapport["vues"]:
+        cases.append(bpy.data.images.load(p))
+    nc = math.ceil(math.sqrt(len(cases)))
+    nl = math.ceil(len(cases) / nc)
+    fondsrgb = np.array(ST["fond_srgb"] + [1.0])
+    pl = np.tile(fondsrgb, (nl * T, nc * T, 1))
+    for i, im in enumerate(cases):
+        w, h = im.size
+        px = np.empty(w * h * 4, dtype=np.float32)
+        im.pixels.foreach_get(px)
+        px = px.reshape(h, w, 4)
+        a = px[:, :, 3:4]
+        c = px[:, :, :3] * a + fondsrgb[:3] * (1 - a)
+        ligne, col = nl - 1 - i // nc, i % nc
+        y0, x0 = ligne * T + (T - h) // 2, col * T + (T - w) // 2
+        pl[y0:y0 + h, x0:x0 + w, :3] = c
+    out = bpy.data.images.new("planche", nc * T, nl * T, alpha=False)
+    out.pixels.foreach_set(pl.astype(np.float32).ravel())
+    out.filepath_raw = os.path.join(SORTIE, BASE + "-planche.png")
+    out.file_format = "PNG"
+    out.save()
+    rapport["planche"] = out.filepath_raw
+
+with open(os.path.join(SORTIE, BASE + "-rapport.json"), "w", encoding="utf-8") as f:
+    json.dump(rapport, f, ensure_ascii=False, indent=1)
+log("fini", total, "triangles")

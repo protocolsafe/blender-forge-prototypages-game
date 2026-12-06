@@ -1,0 +1,27 @@
+{
+  "nom": "Lanterne de jardin",
+  "style": "stylisé, prêt pour un jeu",
+  "budget_triangles": 20000,
+  "cotes": {"x": 0.2, "y": 0.2, "z": 0.36, "tolerance": 0.15},
+  "materiaux": {
+    "fer": {"couleur": "#2b2d31", "rugosite": 0.45, "metal": 1.0},
+    "laiton": {"couleur": "#b08d57", "rugosite": 0.3, "metal": 1.0},
+    "verre": {"couleur": "#dfe9ef", "rugosite": 0.05, "transmission": 1.0, "alpha": 0.35},
+    "flamme": {"couleur": "#ffb347", "emission": "#ff9a2e", "force_emission": 12}
+  },
+  "objets": [
+    {"nom": "socle", "forme": "cylindre", "taille": [0.2, 0.2, 0.025], "position": [0, 0, 0.0125], "segments": 48,
+     "materiau": "fer", "modifs": [{"type": "biseau", "largeur": 0.004, "segments": 3}]},
+    {"nom": "montants", "forme": "cube", "taille": [0.014, 0.014, 0.22], "decale": [0.068, 0.068, 0], "position": [0, 0, 0.135],
+     "materiau": "fer", "modifs": [{"type": "reseau_circulaire", "nombre": 4}, {"type": "biseau", "largeur": 0.002, "segments": 2}]},
+    {"nom": "vitres", "forme": "cube", "taille": [0.13, 0.13, 0.21], "position": [0, 0, 0.135], "materiau": "verre"},
+    {"nom": "flamme", "forme": "metaboules", "position": [0, 0, 0.07], "resolution": 0.004, "materiau": "flamme",
+     "boules": [{"position": [0, 0, 0], "rayon": 0.018}, {"position": [0, 0, 0.016], "rayon": 0.013, "taille": [0.6, 0.6, 1.4]}]},
+    {"nom": "chapeau", "forme": "cone", "taille": [0.22, 0.22, 0.07], "sommet": 0.25, "segments": 48, "position": [0, 0, 0.28],
+     "materiau": "fer", "modifs": [{"type": "booleen", "operation": "difference", "objet": "event"}, {"type": "biseau", "largeur": 0.003, "segments": 2}]},
+    {"nom": "event", "forme": "cylindre", "taille": [0.035, 0.035, 0.2], "position": [0, 0, 0.3], "outil": true},
+    {"nom": "anse", "forme": "tube", "rayon": 0.006, "materiau": "laiton",
+     "chemin": [[-0.045, 0, 0.3], [-0.04, 0, 0.335], [0, 0, 0.355], [0.04, 0, 0.335], [0.045, 0, 0.3]]}
+  ],
+  "rendu": {"fond": "#e9e9ec", "sol": true}
+}
