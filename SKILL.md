@@ -133,7 +133,7 @@ L'éclairage studio par défaut est étalonné : la face éclairée d'une matiè
 ## Limites, à dire franchement
 - Ce qui se décompose en volumes est bien reproduit : objets manufacturés, mobilier, architecture, accessoires, armes de jeu stylisées, véhicules simples.
 - Un visage ou un animal réaliste, ou un tissu drapé, reste une approximation, et il faut le dire avant de commencer.
-- Pour un personnage réaliste fidèle à une photo, la vraie réponse est un outil image→3D spécialisé (souvent payant) ou un sculpteur : propose-le sans l'engager. Une dépense n'a lieu qu'après le « oui » de l'utilisateur, et aucune clé ne s'écrit dans un fichier.
+- Pour les personnages et les créatures, la forge sert au prototype (silhouette, proportions, lecture en jeu), pas à l'asset final : un modèle construit par description reste raide face à une référence dessinée. Pour l'asset final, la vraie réponse est un outil image→3D spécialisé (souvent payant) ou un sculpteur : propose-le sans l'engager. Les objets durs et les décors (armes, boucliers, lanternes, meubles, bâtiments) peuvent être finaux. Une dépense n'a lieu qu'après le « oui » de l'utilisateur, et aucune clé ne s'écrit dans un fichier.
 
 ## Garde-fous
 - Ne reproduis aucun personnage, logo, produit de marque ni design protégé d'un tiers : une référence sert d'inspiration de style, pas de modèle à copier.
