@@ -3,6 +3,8 @@
 //! Blender ne se pilote qu'en Python : forge embarque son programme Blender, le donne à `blender -b`
 //! avec la scène déjà vérifiée et normalisée, puis contrôle le résultat.
 
+mod meshy;
+
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -18,12 +20,18 @@ const AIDE: &str = "Forge 3D (skill blender-forge) : une scène JSON devient un 
                   [--moteur eevee|cycles|apercu] [--taille 768] [--echantillons 64] [--reference image.png] [--angle-reference az,el] [--sans-rendu]
                                                   construit le modèle, l'exporte, le rend sous chaque vue, fait la
                                                   planche (référence en premier) et contrôle le rapport
+  forge meshy     <image> --sortie <dossier> [--nom n] [--hauteur m] [--budget triangles] [--modele standard|propre]
+                  [--polygones n] [--pose a|t] [--sans-texture] [--reprend <tâche>] [options de rendu de construit]
+                                                  mode quasi final : l'API Meshy fait le modèle texturé depuis
+                                                  l'image (clé dans MESHY_API_KEY, crédits payants), la forge
+                                                  l'importe, le met à la hauteur, le rend et le contrôle ; la
+                                                  scène écrite (forme « importe ») sert aux retouches
   forge script                                    affiche le programme Blender embarqué (pour relecture)
 
 Blender 4.2 ou plus : `blender` dans le PATH, ou son chemin dans FORGE_BLENDER.
 Code de sortie : 0 conforme, 1 défaut trouvé, 2 usage, scène invalide ou échec de Blender.";
 
-const FORMES: [&str; 14] = [
+const FORMES: [&str; 15] = [
     "cube",
     "plan",
     "sphere",
@@ -38,6 +46,7 @@ const FORMES: [&str; 14] = [
     "sections",
     "metaboules",
     "maillage",
+    "importe",
 ];
 const MODIFS: [&str; 14] = [
     "biseau",
@@ -260,6 +269,7 @@ fn etendue(o: &Value) -> f64 {
             ecart(&p) + 2.0 * r
         }),
         "maillage" => points(o.get("sommets"), 3).map_or(0.0, |p| ecart(&p)),
+        "importe" => nombre(o.get("hauteur")).unwrap_or(1.0),
         _ => vecteur(o.get("taille"), 3).map_or(0.0, |t| t.into_iter().fold(0.0, f64::max)),
     }
 }
@@ -443,6 +453,16 @@ fn verifie_forme(c: &mut Constats, ou: &str, o: &Value) {
             if n.is_none() || !faces_ok {
                 c.err(format!("{ou} : « sommets » [[x, y, z], …] et « faces » [[i, j, k…], …] valides (indices existants, 3 au moins)"));
             }
+        }
+        "importe" => {
+            let ext = o["fichier"]
+                .as_str()
+                .and_then(|f| Path::new(f).extension())
+                .map(|e| e.to_string_lossy().to_lowercase());
+            if !matches!(ext.as_deref(), Some("glb" | "gltf")) {
+                c.err(format!("{ou} : « fichier » chemin d'un .glb ou .gltf (relatif à la scène)"));
+            }
+            borne(c, ou, "hauteur", o.get("hauteur"), 1e-3, 1e4, false);
         }
         _ => {}
     }
@@ -757,7 +777,7 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
         let outil = o["outil"].as_bool().unwrap_or(false);
         avec_modele |= !outil;
         match o.get("materiau").map(|m| m.as_str()) {
-            None if !outil => c.alerte(format!("{ou} : sans matériau, il sortira gris par défaut")),
+            None if !outil && o["forme"] != "importe" => c.alerte(format!("{ou} : sans matériau, il sortira gris par défaut")),
             None => {}
             Some(Some(m)) if mats.contains_key(m) => {}
             Some(_) => c.err(format!(
@@ -1147,6 +1167,19 @@ fn cmd_construit(a: &Args) -> R<u8> {
         }
         n["rendu"]["angle_reference"] = json!(v);
     }
+    let dossier_scene = absolu(&a.position(0)?)?
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    for o in n["objets"].as_array_mut().into_iter().flatten() {
+        if o["forme"] == "importe" {
+            let p = dossier_scene.join(o["fichier"].as_str().unwrap_or(""));
+            if !p.is_file() {
+                return usage(format!("fichier à importer introuvable : {}", p.display()));
+            }
+            o["fichier"] = json!(p.display().to_string());
+        }
+    }
     let base = base_fichier(s["nom"].as_str().unwrap_or(""));
 
     fs::create_dir_all(&sortie).map_err(|e| Usage(format!("{} : {e}", sortie.display())))?;
@@ -1301,8 +1334,28 @@ fn lance() -> R<u8> {
             ],
             &["sans-rendu"],
         ),
+        "meshy" => (
+            1,
+            &[
+                "sortie",
+                "nom",
+                "hauteur",
+                "budget",
+                "modele",
+                "polygones",
+                "pose",
+                "reprend",
+                "formats",
+                "vues",
+                "moteur",
+                "taille",
+                "echantillons",
+                "angle-reference",
+            ],
+            &["sans-texture"],
+        ),
         "script" => (0, &[], &[]),
-        _ => return usage("commande attendue : verifie, construit ou script (--help)"),
+        _ => return usage("commande attendue : verifie, construit, meshy ou script (--help)"),
     };
     let mut a = Args {
         positions: Vec::new(),
@@ -1337,6 +1390,7 @@ fn lance() -> R<u8> {
     match cmd.as_str() {
         "verifie" => cmd_verifie(&a),
         "construit" => cmd_construit(&a),
+        "meshy" => meshy::cmd_meshy(&a),
         _ => {
             print!("{PROGRAMME_BLENDER}");
             Ok(0)

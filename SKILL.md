@@ -10,6 +10,19 @@ Dès qu'il faut un modèle 3D réel, et pas une image : un asset de jeu, un obje
 
 `forge` : `cargo run -q --release --manifest-path "${CLAUDE_SKILL_DIR}/Cargo.toml" --` (outil Rust, compilé au premier appel). Il faut Blender 4.2 ou plus, dans le PATH ou dans `FORGE_BLENDER`. Travaille dans un dossier temporaire, puis livre dans le dossier indiqué par l'utilisateur, par défaut `modeles/<sujet>/`.
 
+## Deux modes
+- **Prototype** (`forge construit`, gratuit, local) : la scène se décrit en formes, comme ci-dessous. C'est le mode par défaut, et le mode final des objets durs et des décors.
+- **Quasi final** (`forge meshy`, payant) : pour un personnage ou une créature, l'API Meshy fait 90 % du travail. Elle tire de l'image un modèle texturé (PBR) ; la forge l'importe, le met à la hauteur réelle, le pose au sol, le rend à côté de la référence et contrôle son budget. Tu fais les 10 % restants dans la scène écrite à côté (`<nom>-scene.json`, forme `importe`) : `decimation` au budget, `sculpte` pour corriger une masse, nouveaux objets pour l'équipement, puis `forge construit` sur cette scène.
+
+  ```bash
+  forge meshy reference.png --sortie <d> --hauteur 1.2 --budget 20000 [--modele propre --polygones 15000] [--pose a] --angle-reference 30,10
+  ```
+
+  - `--modele standard` (Meshy 7.5, le plus fidèle) ou `propre` (topologie nette, 30 000 faces au plus, mieux pour un moteur de jeu) ; `--pose a` ou `t` pour un personnage à animer ; `--sans-texture` pour une forme seule.
+  - La clé vient de `MESHY_API_KEY` (jamais dans un fichier ni dans le chat). L'API demande une offre payante (Pro ou plus) et chaque tâche consomme des crédits : **une génération n'a lieu qu'après le « oui » de l'utilisateur**, une image à la fois. Sans clé, la commande refuse et tu restes en prototype.
+  - Si la forge s'arrête pendant l'attente, `--reprend <tâche>` récupère le modèle sans payer une seconde fois (l'identifiant est affiché et noté dans `<d>/<nom>-meshy.json`).
+  - Un modèle obtenu sur l'offre gratuite du site est sous licence CC BY 4.0 (attribution obligatoire) ; avec une offre payante, il est privé. Un `.glb` téléchargé à la main s'importe de la même façon (forme `importe`).
+
 ## Méthode
 1. **Brief.** Note l'usage (jeu temps réel, rendu, impression 3D), le style (réaliste, stylisé, low-poly), les cotes réelles en mètres et le budget de triangles :
 
@@ -66,6 +79,7 @@ L'unité est le mètre et Z est la hauteur. Le sol est à z = 0 : pose l'objet d
 | `meche` | `chemin` [[x, y, z]…] (courbe lissée qui passe par les points) ; `rayons` [début, fin] ou un rayon par point, 0 = pointe ; `aplati` de 0,05 à 1 écrase la section dans la direction `haut` [x, y, z] (par défaut [0, 0, 1]) ; `segments` autour (12). Pour les mèches de fourrure et les touffes (rayons [0,03, 0], aplati 0,4), les oreilles larges (rayons [0,09, 0,08, 0], aplati 0,3, `haut` vers l'avant), la queue en panache (rayons [0,03, 0,07, 0,08, 0]), les cornes, griffes, pétales et flammes. Une collerette, c'est 10 à 20 mèches en éventail, jamais des cônes fusionnés |
 | `metaboules` | `boules` [{position, rayon, taille?}] ; `resolution`. Pour les formes organiques douces : flammes, nuages, créatures stylisées, gouttes |
 | `maillage` | `sommets` et `faces`, quand aucune forme ne convient |
+| `importe` | `fichier` (.glb ou .gltf, relatif à la scène), `hauteur` en mètres facultative : le modèle est fusionné en un objet, centré, posé au sol, ses matières gardées (sauf si `materiau` est donné) ; lissé à 60° par défaut |
 
 **Commun à tous les objets** :
 - `position`, `rotation`, `materiau`, `segments` (de 3 à 256) ;
@@ -133,7 +147,7 @@ L'éclairage studio par défaut est étalonné : la face éclairée d'une matiè
 ## Limites, à dire franchement
 - Ce qui se décompose en volumes est bien reproduit : objets manufacturés, mobilier, architecture, accessoires, armes de jeu stylisées, véhicules simples.
 - Un visage ou un animal réaliste, ou un tissu drapé, reste une approximation, et il faut le dire avant de commencer.
-- Pour les personnages et les créatures, la forge sert au prototype (silhouette, proportions, lecture en jeu), pas à l'asset final : un modèle construit par description reste raide face à une référence dessinée. Pour l'asset final, la vraie réponse est un outil image→3D spécialisé (souvent payant) ou un sculpteur : propose-le sans l'engager. Les objets durs et les décors (armes, boucliers, lanternes, meubles, bâtiments) peuvent être finaux. Une dépense n'a lieu qu'après le « oui » de l'utilisateur, et aucune clé ne s'écrit dans un fichier.
+- Pour les personnages et les créatures, la forge sert au prototype (silhouette, proportions, lecture en jeu), pas à l'asset final : un modèle construit par description reste raide face à une référence dessinée. Pour l'asset final, passe au mode quasi final (`forge meshy`) ou à un sculpteur : propose-le sans l'engager. Les objets durs et les décors (armes, boucliers, lanternes, meubles, bâtiments) peuvent être finaux. Une dépense n'a lieu qu'après le « oui » de l'utilisateur, et aucune clé ne s'écrit dans un fichier.
 
 ## Garde-fous
 - Ne reproduis aucun personnage, logo, produit de marque ni design protégé d'un tiers : une référence sert d'inspiration de style, pas de modèle à copier.
