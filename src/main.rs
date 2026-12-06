@@ -15,7 +15,7 @@ const AIDE: &str = "Forge 3D (skill blender-forge) : une scène JSON devient un 
 
   forge verifie   <scene.json>                    vérifie la scène sans lancer Blender
   forge construit <scene.json> --sortie <dossier> [--formats glb,stl,obj,fbx] [--vues trois-quarts,face,profil,dessus]
-                  [--moteur eevee|cycles|apercu] [--taille 768] [--echantillons 64] [--reference image.png] [--sans-rendu]
+                  [--moteur eevee|cycles|apercu] [--taille 768] [--echantillons 64] [--reference image.png] [--angle-reference az,el] [--sans-rendu]
                                                   construit le modèle, l'exporte, le rend sous chaque vue, fait la
                                                   planche (référence en premier) et contrôle le rapport
   forge script                                    affiche le programme Blender embarqué (pour relecture)
@@ -23,7 +23,7 @@ const AIDE: &str = "Forge 3D (skill blender-forge) : une scène JSON devient un 
 Blender 4.2 ou plus : `blender` dans le PATH, ou son chemin dans FORGE_BLENDER.
 Code de sortie : 0 conforme, 1 défaut trouvé, 2 usage, scène invalide ou échec de Blender.";
 
-const FORMES: [&str; 13] = [
+const FORMES: [&str; 14] = [
     "cube",
     "plan",
     "sphere",
@@ -35,10 +35,11 @@ const FORMES: [&str; 13] = [
     "revolution",
     "tube",
     "meche",
+    "sections",
     "metaboules",
     "maillage",
 ];
-const MODIFS: [&str; 13] = [
+const MODIFS: [&str; 14] = [
     "biseau",
     "subdivision",
     "miroir",
@@ -52,6 +53,7 @@ const MODIFS: [&str; 13] = [
     "deplacement",
     "soudure",
     "fusion",
+    "sculpte",
 ];
 const VUES: [&str; 7] = [
     "trois-quarts",
@@ -237,6 +239,15 @@ fn etendue(o: &Value) -> f64 {
                 .filter_map(|r| nombre(Some(r))).fold(0.0, f64::max);
             ecart(&p) + 2.0 * r
         }),
+        "sections" => o["sections"].as_array().map_or(0.0, |ss| {
+            let p: Vec<Vec<f64>> = ss.iter().filter_map(centre_section).collect();
+            let r = ss
+                .iter()
+                .flat_map(|x| ["rx", "ry", "ry_avant", "ry_arriere"].map(|k| nombre(x.get(k))))
+                .flatten()
+                .fold(0.0, f64::max);
+            ecart(&p) + 2.0 * r
+        }),
         "metaboules" => o["boules"].as_array().map_or(0.0, |bs| {
             let p: Vec<Vec<f64>> = bs
                 .iter()
@@ -251,6 +262,67 @@ fn etendue(o: &Value) -> f64 {
         "maillage" => points(o.get("sommets"), 3).map_or(0.0, |p| ecart(&p)),
         _ => vecteur(o.get("taille"), 3).map_or(0.0, |t| t.into_iter().fold(0.0, f64::max)),
     }
+}
+
+/// Centre d'une section de « sections » : `centre` [x, y, z], ou `z` seul pour [0, 0, z].
+fn centre_section(x: &Value) -> Option<Vec<f64>> {
+    match (vecteur(x.get("centre"), 3), nombre(x.get("z"))) {
+        (Some(c), None) => Some(c),
+        (None, Some(z)) => Some(vec![0.0, 0.0, z]),
+        _ => None,
+    }
+}
+
+const COUPS: [&str; 5] = ["gonfle", "creuse", "aplatit", "pince", "tire"];
+
+/// Valide et normalise une forme « sections » (loft) : chaque section devient
+/// {centre, rx, ryf, ryb, exposant} ; renvoie None si une erreur a été signalée.
+fn normalise_sections(c: &mut Constats, ou: &str, o: &Value) -> Option<Value> {
+    let avant = c.erreurs.len();
+    let ferme = o["ferme"].as_bool().unwrap_or(false);
+    if o.get("ferme").is_some_and(|v| !v.is_boolean()) {
+        c.err(format!("{ou} : « ferme » true ou false"));
+    }
+    let min = if ferme { 3 } else { 2 };
+    let mut sortie = Vec::new();
+    match o["sections"].as_array() {
+        Some(ss) if ss.len() >= min && ss.len() <= 200 => {
+            for (j, x) in ss.iter().enumerate() {
+                let ous = format!("{ou}, section n°{}", j + 1);
+                let centre = centre_section(x);
+                if centre.is_none() {
+                    c.err(format!("{ous} : « centre » [x, y, z] ou « z » (l'un des deux)"));
+                }
+                let rx = borne(c, &ous, "rx", x.get("rx"), 0.0, 1e6, true);
+                let ry = borne(c, &ous, "ry", x.get("ry"), 0.0, 1e6, false);
+                let ryf = borne(c, &ous, "ry_avant", x.get("ry_avant"), 0.0, 1e6, false).or(ry).or(rx);
+                let ryb = borne(c, &ous, "ry_arriere", x.get("ry_arriere"), 0.0, 1e6, false).or(ry).or(rx);
+                let e = borne(c, &ous, "exposant", x.get("exposant"), 0.5, 10.0, false).unwrap_or(2.0);
+                sortie.push(json!({"centre": centre, "rx": rx, "ryf": ryf, "ryb": ryb, "exposant": e}));
+            }
+        }
+        _ => c.err(format!(
+            "{ou} : « sections » [{{z ou centre, rx, ry ou ry_avant/ry_arriere, exposant?}}, …] : de {min} à 200 sections"
+        )),
+    }
+    let bouts_ok = |v: &Value| matches!(v.as_str(), Some("rond" | "plat" | "pointe" | "ouvert"));
+    let bouchons = match o.get("bouchons") {
+        None => json!(["rond", "rond"]),
+        Some(v) if bouts_ok(v) => json!([v, v]),
+        Some(Value::Array(a)) if a.len() == 2 && a.iter().all(bouts_ok) => json!(a),
+        Some(_) => {
+            c.err(format!("{ou} : « bouchons » \"rond\", \"plat\", \"pointe\" ou \"ouvert\", ou deux d'entre eux [début, fin]"));
+            json!(["rond", "rond"])
+        }
+    };
+    entier(c, ou, "pas", o.get("pas"), 1, 16);
+    if o.get("orientation").is_some() && !matches!(o["orientation"].as_str(), Some("chemin" | "horizontale")) {
+        c.err(format!("{ou} : « orientation » \"chemin\" (sections perpendiculaires à la ligne des centres) ou \"horizontale\""));
+    }
+    if o.get("lateral").is_some() && vecteur(o.get("lateral"), 3).is_none_or(|h| h.iter().all(|x| *x == 0.0)) {
+        c.err(format!("{ou} : « lateral » [x, y, z] non nul : la direction de « rx » sur la première section"));
+    }
+    (c.erreurs.len() == avant).then(|| json!({"sections": sortie, "bouchons": bouchons, "ferme": ferme}))
 }
 
 /// Aire signée d'un polygone 2D (formule du lacet).
@@ -385,6 +457,36 @@ fn verifie_modif(c: &mut Constats, ou: &str, m: &Value, o: &Value, noms: &HashSe
             borne(c, ou, "largeur", m.get("largeur"), 1e-7, 1e3, true);
             entier(c, ou, "segments", m.get("segments"), 1, 12);
         }
+        "sculpte" => match m["coups"].as_array() {
+            Some(cs) if !cs.is_empty() && cs.len() <= 64 => {
+                for (j, x) in cs.iter().enumerate() {
+                    let ouc = format!("{ou}, coup n°{}", j + 1);
+                    let mode = x["mode"].as_str().unwrap_or("");
+                    if !COUPS.contains(&mode) {
+                        c.err(format!("{ouc} : « mode » parmi {}", COUPS.join(", ")));
+                    }
+                    if vecteur(x.get("centre"), 3).is_none() {
+                        c.err(format!("{ouc} : « centre » [x, y, z] en coordonnées de la scène"));
+                    }
+                    borne(c, &ouc, "rayon", x.get("rayon"), 1e-6, 1e6, true);
+                    if matches!(mode, "aplatit" | "pince") {
+                        borne(c, &ouc, "force", x.get("force"), 0.0, 1.0, true);
+                    } else {
+                        borne(c, &ouc, "force", x.get("force"), 0.0, 1e3, true);
+                    }
+                    let dir = x.get("direction");
+                    if (mode == "tire" && dir.is_none())
+                        || dir.is_some() && vecteur(dir, 3).is_none_or(|d| d.iter().all(|v| *v == 0.0))
+                    {
+                        c.err(format!("{ouc} : « direction » [x, y, z] non nulle (obligatoire pour « tire »)"));
+                    }
+                    if x.get("miroir").is_some_and(|v| !v.is_boolean()) {
+                        c.err(format!("{ouc} : « miroir » true ou false (répète le coup en x opposé)"));
+                    }
+                }
+            }
+            _ => c.err(format!("{ou} : « coups » [{{centre, rayon, force, mode, direction?, miroir?}}, …] : de 1 à 64")),
+        },
         "subdivision" => {
             if m.get("niveaux").is_none() {
                 c.err(format!("{ou} : « niveaux » (1 à 4) obligatoire"));
@@ -662,6 +764,13 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
                 "{ou} : « materiau » doit nommer une entrée de « materiaux »"
             )),
         }
+        if o["forme"] == "sections" {
+            if let Some(v) = normalise_sections(&mut c, &ou, o) {
+                for k in ["sections", "bouchons", "ferme"] {
+                    n["objets"][i][k] = v[k].clone();
+                }
+            }
+        }
         if let Some(zs) = o.get("zones") {
             match zs.as_array() {
                 Some(zs) if !zs.is_empty() && zs.len() <= 24 => {
@@ -821,6 +930,33 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
                 && !matches!(r["tonalite"].as_str(), Some("fidele" | "cinema"))
             {
                 c.err("« rendu » : « tonalite » \"fidele\" ou \"cinema\"".into());
+            }
+            match r.get("gros_plans").map(Value::as_array) {
+                None => n["rendu"]["gros_plans"] = json!([]),
+                Some(Some(gs)) if gs.len() <= 6 => {
+                    let mut sortie = Vec::new();
+                    for (j, g) in gs.iter().enumerate() {
+                        let oug = format!("« rendu », gros plan n°{}", j + 1);
+                        if vecteur(g.get("centre"), 3).is_none() {
+                            c.err(format!("{oug} : « centre » [x, y, z] du point à regarder"));
+                        }
+                        let t = borne(&mut c, &oug, "taille", g.get("taille"), 1e-4, 1e6, true);
+                        let az = borne(&mut c, &oug, "azimut", g.get("azimut"), -360.0, 360.0, false).unwrap_or(0.0);
+                        let el = borne(&mut c, &oug, "elevation", g.get("elevation"), -89.0, 89.0, false).unwrap_or(4.0);
+                        sortie.push(json!({"centre": g["centre"], "taille": t, "azimut": az, "elevation": el}));
+                    }
+                    n["rendu"]["gros_plans"] = Value::Array(sortie);
+                }
+                Some(_) => c.err("« rendu » : « gros_plans » : une liste de 0 à 6 {centre, taille, azimut?, elevation?}".into()),
+            }
+            match r.get("angle_reference") {
+                None => {}
+                Some(a) => match vecteur(Some(a), 2) {
+                    Some(v) if (-360.0..=360.0).contains(&v[0]) && (-89.0..=89.0).contains(&v[1]) => {
+                        n["rendu"]["angle_reference"] = json!(v)
+                    }
+                    _ => c.err("« rendu » : « angle_reference » [azimut, elevation] en degrés (elevation de -89 à 89)".into()),
+                },
             }
             for k in ["sol", "studio", "contour"] {
                 if r.get(k).is_some_and(|v| !v.is_boolean()) {
@@ -1004,6 +1140,13 @@ fn cmd_construit(a: &Args) -> R<u8> {
         }
         None => None,
     };
+    if let Some(t) = a.option("angle-reference") {
+        let v: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() != 2 || !(-360.0..=360.0).contains(&v[0]) || !(-89.0..=89.0).contains(&v[1]) {
+            return usage("--angle-reference azimut,elevation en degrés (ex. 20,10 ; elevation de -89 à 89)");
+        }
+        n["rendu"]["angle_reference"] = json!(v);
+    }
     let base = base_fichier(s["nom"].as_str().unwrap_or(""));
 
     fs::create_dir_all(&sortie).map_err(|e| Usage(format!("{} : {e}", sortie.display())))?;
@@ -1078,6 +1221,22 @@ fn cmd_construit(a: &Args) -> R<u8> {
     if let Some(p) = rap["planche"].as_str() {
         println!("  planche : {p}");
     }
+    let mut lourds: Vec<(&str, u64)> = rap["objets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|o| (o["nom"].as_str().unwrap_or("?"), o["triangles"].as_u64().unwrap_or(0)))
+        .collect();
+    if lourds.len() > 1 {
+        lourds.sort_by(|a, b| b.1.cmp(&a.1));
+        let total = nombre(rap.get("triangles")).unwrap_or(1.0).max(1.0);
+        let l: Vec<String> = lourds
+            .iter()
+            .take(10)
+            .map(|(nm, t)| format!("{nm} {t} ({:.0} %)", *t as f64 * 100.0 / total))
+            .collect();
+        println!("  triangles par objet (les plus lourds) : {}", l.join(", "));
+    }
     println!("  rapport : {}", rapport.display());
     let defauts = controle_rapport(&s, &rap);
     for d in &defauts {
@@ -1138,6 +1297,7 @@ fn lance() -> R<u8> {
                 "taille",
                 "echantillons",
                 "reference",
+                "angle-reference",
             ],
             &["sans-rendu"],
         ),
@@ -1268,6 +1428,40 @@ mod tests {
         assert_eq!(n["rendu"]["sol"], false);
         assert_eq!(n["rendu"]["tonalite"], "fidele");
         assert_eq!(n["rendu"]["exposition"], 0.0);
+    }
+
+    #[test]
+    fn sections_sculpte_et_prises() {
+        let mut ok = scene(json!([
+            {"nom": "torse", "forme": "sections", "materiau": "bois", "bouchons": ["plat", "rond"],
+             "sections": [{"z": 0, "rx": 0.2, "ry": 0.15}, {"z": 0.3, "rx": 0.25, "ry_avant": 0.2, "ry_arriere": 0.12, "exposant": 2.5},
+                          {"centre": [0, 0.02, 0.6], "rx": 0.1}],
+             "modifs": [{"type": "subdivision", "niveaux": 1},
+                        {"type": "sculpte", "coups": [{"centre": [0.1, -0.2, 0.3], "rayon": 0.05, "force": 0.01, "mode": "creuse", "miroir": true},
+                                                      {"centre": [0, -0.2, 0.3], "rayon": 0.05, "force": 0.02, "mode": "tire", "direction": [0, -1, 0]}]}]}
+        ]));
+        ok["rendu"] = json!({"gros_plans": [{"centre": [0, -0.2, 0.5], "taille": 0.3}], "angle_reference": [20, 10]});
+        let (c, n) = verifie_scene(&ok);
+        assert!(c.erreurs.is_empty(), "{:?}", c.erreurs);
+        let s0 = &n["objets"][0]["sections"];
+        assert_eq!(s0[0]["centre"], json!([0.0, 0.0, 0.0]));
+        assert_eq!(s0[1]["ryb"], 0.12);
+        assert_eq!(s0[2]["ryf"], 0.1);
+        assert_eq!(n["objets"][0]["bouchons"], json!(["plat", "rond"]));
+        assert_eq!(n["rendu"]["gros_plans"][0]["elevation"], 4.0);
+        assert!((etendue(&ok["objets"][0]) - 1.1).abs() < 1e-9);
+        let mut mauvais = scene(json!([
+            {"nom": "a", "forme": "sections", "materiau": "bois", "ferme": true, "bouchons": "carre", "orientation": "oblique",
+             "sections": [{"z": 0, "rx": 0.2}, {"rx": 0.1}]},
+            {"nom": "b", "forme": "cube", "taille": [1, 1, 1],
+             "modifs": [{"type": "sculpte", "coups": [{"centre": [0, 0], "rayon": 0, "force": 2, "mode": "pince"},
+                                                      {"centre": [0, 0, 0], "rayon": 1, "force": 1, "mode": "tire"}]}]}
+        ]));
+        mauvais["rendu"] = json!({"gros_plans": [{"centre": [0, 0, 0]}], "angle_reference": [0, 95]});
+        let (c, _) = verifie_scene(&mauvais);
+        // sections : trop peu pour un anneau (les sections ne sont alors pas détaillées), bouchons, orientation ;
+        // sculpte : centre, rayon, force de pince, direction de tire ; rendu : taille du gros plan, angle
+        assert_eq!(c.erreurs.len(), 9, "{:?}", c.erreurs);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 # Il lit la scène normalisée par forge (couleurs déjà linéaires, valeurs déjà vérifiées) et ne fait confiance à rien d'autre.
 import bpy, bmesh, json, math, os, sys
 import numpy as np
-from mathutils import Vector
+from mathutils import Vector, noise
 
 S = json.load(open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8"))
 F = S["_forge"]
@@ -238,6 +238,99 @@ def forme(o):
         for an in (anneaux[0], anneaux[-1]):
             if len(an) > 2:
                 bm.faces.new(an)
+    elif f == "sections":
+        # Loft : des sections superellipses (rx sur le côté, ry_avant / ry_arriere, exposant 2 = ovale, plus = carré,
+        # moins = losange) reliées en spline. C'est la cage d'un torse, d'une tête, d'un membre, d'une écharpe.
+        SEC, ferme, pas = o["sections"], o["ferme"], o.get("pas", 4)
+        nseg = o.get("segments", 24)
+        C = [Vector(x["centre"]) for x in SEC]
+        PAR = [[x["rx"], x["ryf"], x["ryb"], x["exposant"]] for x in SEC]
+        n = len(C)
+
+        def cr(p0, p1, p2, p3, u):
+            return 0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u
+                          + (3 * p1 - p0 - 3 * p2 + p3) * u ** 3)
+
+        def cc(i):
+            if ferme:
+                return C[i % n]
+            if i < 0:
+                return 2 * C[0] - C[1]
+            if i >= n:
+                return 2 * C[-1] - C[-2]
+            return C[i]
+
+        def pp(i, q):
+            return PAR[i % n][q] if ferme else PAR[min(max(i, 0), n - 1)][q]
+
+        pts, prm = [], []
+        for i in range(n if ferme else n - 1):
+            for k in range(pas):
+                u = k / pas
+                pts.append(cr(cc(i - 1), cc(i), cc(i + 1), cc(i + 2), u))
+                v = [cr(pp(i - 1, q), pp(i, q), pp(i + 1, q), pp(i + 2, q), u) for q in range(4)]
+                prm.append([max(v[0], 0.0), max(v[1], 0.0), max(v[2], 0.0), min(max(v[3], 0.5), 10.0)])
+        if not ferme:
+            pts.append(C[-1])
+            prm.append(PAR[-1])
+        m_ = len(pts)
+        horiz = o.get("orientation", "chemin") == "horizontale"
+        lat = Vector(o.get("lateral", [1, 0, 0])).normalized()
+        TS, XS = [], []
+        Xv = None
+        for j in range(m_):
+            if horiz:
+                T = Vector((0, 0, 1)) if (pts[-1] - pts[0]).z >= 0 else Vector((0, 0, -1))
+            elif ferme:
+                T = (pts[(j + 1) % m_] - pts[(j - 1) % m_]).normalized()
+            else:
+                T = (pts[min(j + 1, m_ - 1)] - pts[max(j - 1, 0)]).normalized()
+            ref = lat if Xv is None else Xv
+            Xv = ref - T * ref.dot(T)
+            if Xv.length < 1e-6:
+                Xv = Vector((0, 1, 0)) - T * T.y
+            Xv.normalize()
+            TS.append(T)
+            XS.append(Xv)
+
+        def anneau(c, X, T, pr, k=1.0, dt=0.0):
+            Y = T.cross(X)
+            e = 2.0 / pr[3]
+            vs = []
+            for a in (2 * math.pi * q / nseg for q in range(nseg)):
+                ca, sa = math.cos(a), math.sin(a)
+                x = pr[0] * math.copysign(abs(ca) ** e, ca)
+                y = (pr[1] if sa < 0 else pr[2]) * math.copysign(abs(sa) ** e, sa)
+                vs.append(bm.verts.new(c + k * (x * X + y * Y) + dt * T))
+            return vs
+
+        def relie(A, B):
+            for q in range(nseg):
+                bm.faces.new([A[q], A[(q + 1) % nseg], B[(q + 1) % nseg], B[q]])
+
+        anneaux = [anneau(pts[j], XS[j], TS[j], prm[j]) for j in range(m_)]
+        for A, B in zip(anneaux, anneaux[1:]):
+            relie(A, B)
+        if ferme:
+            relie(anneaux[-1], anneaux[0])
+        else:
+            for bout, j, sens in ((o["bouchons"][0], 0, -1.0), (o["bouchons"][1], m_ - 1, 1.0)):
+                pr, an = prm[j], anneaux[j]
+                ray = (pr[0] + 0.5 * (pr[1] + pr[2])) / 2
+                if bout == "plat" and ray > 0:
+                    bm.faces.new(an)
+                elif bout in ("rond", "pointe") and ray > 0:
+                    der = an
+                    if bout == "rond":
+                        nb = max(3, nseg // 6)
+                        for k in range(1, nb):
+                            th = 0.5 * math.pi * k / nb
+                            nv = anneau(pts[j], XS[j], TS[j], pr, math.cos(th), sens * ray * math.sin(th))
+                            relie(der, nv) if sens > 0 else relie(nv, der)
+                            der = nv
+                    pole = bm.verts.new(pts[j] + TS[j] * sens * ray * (1.0 if bout == "rond" else 1.2))
+                    for q in range(nseg):
+                        bm.faces.new([der[q], der[(q + 1) % nseg], pole])
     elif f == "metaboules":
         mb = bpy.data.metaballs.new(o["nom"] + "_mb")
         mb.resolution = mb.render_resolution = o.get("resolution", 0.02)
@@ -345,6 +438,70 @@ for o in S["objets"]:
 
 # ---------- modificateurs ----------
 AXE = {"x": 0, "y": 1, "z": 2}
+
+
+def maillage_final(ob):
+    """Maillage de l'objet avec ses modificateurs appliqués (nouveau bloc de données, matériaux compris)."""
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    return bpy.data.meshes.new_from_object(ob.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg)
+
+
+def sculpte(ob, coups):
+    """Coups de pinceau, en coordonnées de la scène, sur le maillage tel que la pile l'a fait jusqu'ici :
+    la pile précédente est appliquée (une subdivision avant le coup donne un modelé fin)."""
+    me = maillage_final(ob)
+    ob.modifiers.clear()
+    ob.data = me
+    M = np.array(ob.matrix_world)
+    A, t = M[:3, :3], M[:3, 3]
+    Ai = np.linalg.inv(A)
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    P = co.reshape(-1, 3) @ A.T + t
+    liste = []
+    for c in coups:
+        liste.append(c)
+        if c.get("miroir"):
+            d = dict(c)
+            d["centre"] = [-c["centre"][0], *c["centre"][1:]]
+            if c.get("direction"):
+                d["direction"] = [-c["direction"][0], *c["direction"][1:]]
+            liste.append(d)
+    for c in liste:
+        nr = np.empty(len(me.vertices) * 3)
+        me.vertex_normals.foreach_get("vector", nr)
+        N = nr.reshape(-1, 3) @ Ai
+        N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+        cen = np.array(c["centre"], dtype=float)
+        dist = np.linalg.norm(P - cen, axis=1)
+        u = np.clip(1.0 - dist / c["rayon"], 0.0, 1.0)
+        w = (u * u * (3 - 2 * u))[:, None]
+        if not w.any():
+            continue
+        f = c["force"]
+        D = np.array(c["direction"], dtype=float) if c.get("direction") else None
+        if D is not None:
+            D /= np.linalg.norm(D)
+        moy = (N * w).sum(0)
+        moy = moy / max(np.linalg.norm(moy), 1e-12)
+        mode = c["mode"]
+        if mode == "gonfle":
+            off = N * f
+        elif mode == "creuse":
+            off = -N * f
+        elif mode == "tire":
+            off = np.broadcast_to(D * f, P.shape)
+        elif mode == "aplatit":
+            nrm = D if D is not None else moy
+            off = -((P - cen) @ nrm)[:, None] * nrm * f
+        else:  # pince : vers le centre, dans le plan de la surface
+            ax = D if D is not None else moy
+            v = cen - P
+            off = (v - (v @ ax)[:, None] * ax) * f
+        P = P + off * w
+        me.vertices.foreach_set("co", ((P - t) @ Ai.T).ravel())
+        me.update()
 for o in S["objets"]:
     ob = OBJ[o["nom"]]
     for i, m in enumerate(o.get("modifs", [])):
@@ -430,6 +587,8 @@ for o in S["objets"]:
                 md = ob.modifiers.new(nm + "_lissage", "SMOOTH")
                 md.factor = 0.8
                 md.iterations = m.get("lissage", 8)
+        elif t == "sculpte":
+            sculpte(ob, m["coups"])
         elif t == "soudure":
             md = ob.modifiers.new(nm, "WELD")
             md.merge_threshold = m.get("distance", 0.0001)
@@ -480,6 +639,52 @@ for ob in MODELE:
     ob.select_set(True)
 if MODELE:
     bpy.context.view_layer.objects.active = MODELE[0]
+# Les zones vivent dans la matière (shader), que les formats d'échange ne lisent pas : pour l'export, chaque
+# objet peint est remplacé par une copie au maillage final, couleurs de sommets cuites (COLOR_0 en glTF).
+COPIES = []
+for o in S["objets"]:
+    if not o.get("zones") or o.get("outil"):
+        continue
+    ob = OBJ[o["nom"]]
+    me = maillage_final(ob)
+    M = np.array(ob.matrix_world)
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    P = co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+    col = np.tile(np.array(S["materiaux"][o["materiau"]]["couleur"], dtype=float), (len(P), 1))
+    for z in o["zones"]:
+        q = (P - np.array(z["centre"])) / np.array(z["taille"])
+        d = np.linalg.norm(q, axis=1)
+        if z["bruit"] > 0:
+            d = d + z["bruit"] * np.array([0.5 + 0.5 * noise.noise(Vector(v * 3.0)) for v in q])
+        lo_, hi_ = 1.0 - z["douceur"] + 0.5 * z["bruit"], 1.0 + 0.5 * z["bruit"]
+        k = np.clip((hi_ - d) / max(hi_ - lo_, 1e-6), 0.0, 1.0)[:, None]
+        col = col * (1 - k) + np.array(z["couleur"]) * k
+    at = me.color_attributes.new("couleur", "FLOAT_COLOR", "POINT")
+    at.data.foreach_set("color", np.hstack([col, np.ones((len(P), 1))]).astype(np.float32).ravel())
+    src = ob.data.materials[0]
+    mx = bpy.data.materials.new(src.name + "_export")
+    if mx.node_tree is None:
+        mx.use_nodes = True
+    pe = next(nd for nd in mx.node_tree.nodes if nd.type == "BSDF_PRINCIPLED")
+    ps = next(nd for nd in src.node_tree.nodes if nd.type == "BSDF_PRINCIPLED")
+    for k_ in ("Roughness", "Metallic", "Alpha"):
+        pe.inputs[k_].default_value = ps.inputs[k_].default_value
+    va = mx.node_tree.nodes.new("ShaderNodeVertexColor")
+    va.layer_name = "couleur"
+    mx.node_tree.links.new(va.outputs["Color"], pe.inputs["Base Color"])
+    me.materials.clear()
+    me.materials.append(mx)
+    cp = bpy.data.objects.new(ob.name + "_export", me)  # prend le nom de l'original le temps de l'export
+    cp.matrix_world = ob.matrix_world.copy()
+    col_modele.objects.link(cp)
+    COPIES.append((ob, cp))
+for ob, cp in COPIES:
+    nom = ob.name
+    ob.name = nom + "_rendu"
+    cp.name = nom
+    ob.select_set(False)
+    cp.select_set(True)
 for fmt in F["formats"]:
     chemin = os.path.join(SORTIE, BASE + "." + fmt)
     if fmt == "glb":
@@ -491,6 +696,10 @@ for fmt in F["formats"]:
     elif fmt == "fbx":
         bpy.ops.export_scene.fbx(filepath=chemin, use_selection=True, use_mesh_modifiers=True)
     rapport["fichiers"].append(chemin)
+for ob, cp in COPIES:
+    nom = cp.name
+    bpy.data.objects.remove(cp)
+    ob.name = nom
 
 
 # ---------- studio : lumières, caméra, rendus ----------
@@ -718,13 +927,29 @@ rapport["moteur"] = r.engine
 
 VUES = {"trois-quarts": (35, 15), "face": (0, 4), "profil": (90, 4), "dessus": (0, 89.5), "arriere": (180, 4),
         "trois-quarts-arriere": (215, 15), "dessous": (0, -89.5)}
+def cadre_gros(az, el, c, taille):
+    """Gros plan : la caméra regarde « c » et la largeur « taille » remplit l'image."""
+    dirn = Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
+    cam.location = Vector(c) + dirn * (taille / 2 / math.tan(fov / 2))
+    vise(cam, Vector(c))
+    cam_d.shift_x = cam_d.shift_y = 0.0
+
+
+PRISES = []  # (nom de fichier, azimut, élévation, gros plan ou None)
+if ST.get("angle_reference"):
+    PRISES.append(("angle-reference", *ST["angle_reference"], None))
+PRISES += [(v, *VUES[v], None) for v in F["vues"]]
+PRISES += [(f"gros-plan-{j + 1}", g["azimut"], g["elevation"], g) for j, g in enumerate(ST.get("gros_plans", []))]
 if total and F["vues"]:
-    for v in F["vues"]:
-        az, el = (math.radians(x) for x in VUES[v])
+    for v, az, el, g in PRISES:
+        az, el = math.radians(az), math.radians(el)
         grement.rotation_euler = (0.0, 0.0, az)
         if cyclo is not None:
             cyclo.hide_render = el < 0  # vue de dessous : le fond la masquerait
-        cadre(az, el)
+        if g:
+            cadre_gros(az, el, g["centre"], g["taille"])
+        else:
+            cadre(az, el)
         r.filepath = os.path.join(SORTIE, f"{BASE}-{v}.png")
         bpy.ops.render.render(write_still=True)
         rapport["vues"].append(r.filepath)
