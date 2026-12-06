@@ -1,44 +1,70 @@
 # blender-forge-prototypages-game
 
-Une skill [Claude Code](https://claude.com/claude-code) pour **prototyper des assets de jeu 3D dans Blender** à partir d'une description ou d'une image de référence : modèle, squelette « bancal » et animations de test. L'agent décrit l'objet en volumes, matériaux et modificateurs ; l'outil Rust `forge` vérifie la scène, construit le modèle avec Blender sans fenêtre, l'exporte, le rend sous plusieurs angles et contrôle le résultat.
+![Gobelin chibi prototypé avec la forge / chibi goblin prototyped with the forge](exemples/gobelin-planche.jpg)
 
-Par [Protocol Safe](https://www.protocol-safe.fr). Licence MIT.
+*Gobelin chibi : 59 pièces décrites en JSON, 29 936 triangles, squelette de 11 os, rendu Cycles avec contour. Au centre, la vue « pose de test » : le squelette plie bras, genoux et tête.*<br>
+*Chibi goblin: 59 parts described in JSON, 29,936 triangles, an 11-bone skeleton, Cycles render with outline. Centre: the "pose test" view, where the skeleton bends arms, knees and head.*
 
-## Ce qu'elle fait
+**[Français](#français) · [English](#english)** — par / by [Protocol Safe](https://www.protocol-safe.fr), licence MIT.
 
-1. **Brief** : usage (jeu, rendu, impression 3D), style, cotes réelles et budget de triangles.
-2. **Lecture de la référence**, si une image est fournie : silhouette, proportions, matières, puis découpage de l'objet en volumes.
-3. **Scène** dans un `scene.json` : 15 formes (dont sections, import de .glb, profil extrudé, révolution, tube et métaboules), 14 modificateurs (sculpte, biseau, booléen, réseau, miroir, déformation, déplacement…) et des matériaux PBR. Elle est vérifiée par `forge verifie`.
-4. **Construction** avec `forge construit` :
-   - un `.blend` modifiable et des exports `.glb`, `.fbx`, `.obj` ou `.stl` ;
-   - des rendus EEVEE, Cycles ou aperçu sous plusieurs angles ;
-   - une planche qui place la référence à côté des vues ;
-   - un rapport mesuré.
-5. **Boucle de fidélité** : l'agent compare la planche à la référence et corrige la scène jusqu'à ce que le résultat soit fidèle.
-6. **Contrôle** : budget de triangles, cotes attendues, objets vides, faces dégénérées et arêtes ouvertes (pour l'impression).
-7. **Squelette de prototype** (`"squelette": "humanoide"` ou `"quadrupede"`) : les os se placent d'après le modèle, chaque pièce suit son os (ou se pèse toute seule si le maillage est d'un seul tenant), une vue `pose-test` montre le modèle plié, et le `.glb` reçoit deux animations de test, « respiration » et « marche ». Assez pour voir un personnage bouger dans le moteur ; pas un rig de production.
+---
+
+## Français
+
+Une skill [Claude Code](https://claude.com/claude-code) pour **prototyper des assets de jeu 3D dans Blender** à partir d'une description ou d'une image de référence. L'agent décrit le modèle en volumes, matériaux et modificateurs dans un JSON ; l'outil Rust `forge` vérifie la scène, construit le modèle avec Blender sans fenêtre, lui pose au besoin un squelette avec deux animations de test, l'exporte, le rend sous plusieurs angles et contrôle le résultat.
+
+### Exemples de prototypage
+
+**Un personnage riggé, prêt à bouger dans le moteur** (le gobelin ci-dessus). La tête, la tunique et le bonnet sont des `sections` (des coupes successives, comme un potier) ; les oreilles et les doigts des `meche` (un tube qui s'effile le long d'un chemin) ; le fer de la hache un `profil` extrudé. Une ligne suffit pour le squelette. Extrait de la scène (matériaux omis) :
+
+```json
+{
+  "nom": "Gobelin chibi",
+  "budget_triangles": 35000,
+  "cotes": {"z": 0.96, "tolerance": 0.1},
+  "squelette": "humanoide",
+  "rendu": {"contour": true},
+  "objets": [
+    {"nom": "tete", "forme": "sections", "materiau": "peau", "sections": [
+      {"z": 0.45, "rx": 0.07, "ry_avant": 0.06, "ry_arriere": 0.05},
+      {"z": 0.55, "rx": 0.2, "ry_avant": 0.165, "ry_arriere": 0.15},
+      {"z": 0.7, "rx": 0.19, "ry_avant": 0.15, "ry_arriere": 0.14}]},
+    {"nom": "oreille.G", "forme": "meche", "materiau": "peau",
+     "chemin": [[0.17, 0.01, 0.62], [0.31, 0.05, 0.68], [0.45, 0.085, 0.675]], "rayons": [0.06, 0.05, 0.0], "os": "tete"},
+    {"nom": "fer_hache", "forme": "profil", "materiau": "metal",
+     "points": [[0.06, 0.04], [-0.13, 0.04], [-0.07, -0.12]], "profondeur": 0.026, "position": [-0.25, -0.05, 0.4]}
+  ]
+}
+```
+
+Le `.glb` sort avec les animations « respiration » et « marche ». Le rapport dit quel os suit chaque pièce ; une attache fausse se corrige par `"os": "<nom>"` sur la pièce.
+
+**Une créature à quatre pattes, en blocs, pour tester une silhouette en jeu** : un corps, une tête, quatre pattes et une queue en `cube` et `cylindre`, plus `"squelette": "quadrupede"`. En une minute, elle marche dans le moteur, à la bonne échelle.
+
+**Un accessoire ou un décor final** : la lanterne d'[`exemple-scene.json`](exemple-scene.json) (7 pièces, biseaux, verre, réseau circulaire de montants). Objets durs, armes, meubles et bâtiments n'ont pas besoin d'un autre outil.
+
+**Un personnage quasi final** à partir d'une image : `forge meshy` (voir plus bas) produit un modèle texturé, que la forge importe et que l'on rigue de la même façon.
+
+### Ce qu'elle fait
+
+1. **Brief** : usage (jeu, rendu, impression 3D), style, cotes réelles, budget de triangles.
+2. **Lecture de la référence**, si une image est fournie : silhouette, proportions, matières, découpage en volumes.
+3. **Scène** `scene.json` : 15 formes (dont sections, mèche, profil extrudé, révolution, tube, métaboules, import de .glb), 14 modificateurs (sculpte, biseau, booléen, réseau, miroir, déformation…) et des matériaux PBR, vérifiée par `forge verifie`.
+4. **Construction** avec `forge construit` : un `.blend` modifiable, des exports `.glb`, `.fbx`, `.obj` ou `.stl`, des rendus EEVEE ou Cycles sous plusieurs angles, une planche à côté de la référence et un rapport mesuré.
+5. **Squelette de prototype** (`"squelette": "humanoide"` ou `"quadrupede"`, ou des os donnés à la main) : les os se placent d'après le modèle, chaque pièce suit son os (ou se pèse toute seule si le maillage est d'un seul tenant), une vue `pose-test` montre le modèle plié, et le `.glb` reçoit les animations « respiration » et « marche ».
+6. **Boucle de fidélité et contrôle** : l'agent compare la planche à la référence et corrige ; la forge contrôle budget, cotes, faces dégénérées et arêtes ouvertes.
 
 Deux modes :
-- **prototype** (`forge construit`) : tout est construit en local à partir de la scène, sans service extérieur ;
-- **quasi final** (`forge meshy`) : pour un personnage ou une créature, l'API [Meshy](https://www.meshy.ai) (payante, clé dans `MESHY_API_KEY`) tire de l'image un modèle texturé ; la forge l'importe (forme `importe`), le met à l'échelle, le rend à côté de la référence et le contrôle, puis l'agent le retouche dans la scène.
+- **prototype** (`forge construit`) : tout se construit en local, sans service extérieur ;
+- **quasi final** (`forge meshy`) : l'API [Meshy](https://www.meshy.ai) (payante) tire d'une image un modèle texturé ; la forge l'importe, le met à l'échelle, le rend à côté de la référence et le contrôle, puis l'agent le retouche dans la scène.
 
-## Installer
+### Installer
 
 ```bash
 git clone https://github.com/protocolsafe/blender-forge-prototypages-game ~/.claude/skills/blender-forge-prototypages-game
 ```
 
-Il faut Rust (`cargo`) pour compiler `forge` au premier appel, et Blender 4.2 ou plus, dans le PATH ou indiqué par `FORGE_BLENDER`. Blender se lance avec `--factory-startup --offline-mode` : aucun module complémentaire de l'utilisateur, aucun accès réseau. Seule la commande `meshy` appelle le réseau (api.meshy.ai), et seulement quand on la lance.
-
-## L'outil seul
-
-```bash
-cargo run -q --release -- verifie exemple-scene.json
-cargo run -q --release -- construit exemple-scene.json --sortie lanterne --formats glb,stl
-cargo run -q --release -- construit exemple-scene.json --sortie lanterne --moteur cycles --echantillons 128
-MESHY_API_KEY=… cargo run -q --release -- meshy personnage.png --sortie heros --hauteur 1.7 --budget 20000
-cargo run -q --release -- script   # le programme Blender embarqué, pour relecture
-```
+Il faut Rust (`cargo`) pour compiler `forge` au premier appel, et Blender 4.2 ou plus, dans le PATH ou indiqué par `FORGE_BLENDER`. Blender se lance avec `--factory-startup --offline-mode` : aucun module de l'utilisateur, aucun accès réseau. Seule la commande `meshy` appelle le réseau (api.meshy.ai), et seulement quand on la lance.
 
 ### La clé Meshy
 
@@ -46,20 +72,99 @@ cargo run -q --release -- script   # le programme Blender embarqué, pour relect
 
 1. offre Pro ou plus sur meshy.ai (l'API n'est pas ouverte à l'offre gratuite) ;
 2. clé créée sur https://www.meshy.ai/settings/api ;
-3. `export MESHY_API_KEY='msy_…'` dans le terminal qui lance Claude Code (ou cette ligne dans `~/.bashrc`, fichier personnel hors dépôt).
+3. `export MESHY_API_KEY='msy_…'` dans le terminal qui lance Claude Code, ou cette ligne dans `~/.bashrc` (fichier personnel, hors dépôt).
 
 Jamais dans un fichier du dépôt ni dans une conversation. Sans clé, la commande refuse et explique où la créer.
 
-Codes de sortie : 0 conforme, 1 défaut trouvé, 2 scène refusée ou échec de Blender.
+### L'outil seul
 
-Blender ne se pilote qu'en Python. Le seul code Python est donc le programme que `forge` embarque (`src/blender.py.txt`) et donne à `blender -b` avec la scène déjà vérifiée. Il ne s'exécute qu'avec cette scène.
+```bash
+cargo run -q --release -- verifie exemple-scene.json
+cargo run -q --release -- construit exemple-scene.json --sortie lanterne --formats glb,stl
+cargo run -q --release -- construit gobelin.json --sortie gobelin --moteur cycles --echantillons 128
+cargo run -q --release -- meshy personnage.png --sortie heros --hauteur 1.7 --budget 20000
+cargo run -q --release -- script   # le programme Blender embarqué, pour relecture
+```
 
-## Limites
+Codes de sortie : 0 conforme, 1 défaut trouvé, 2 scène refusée ou échec de Blender. Le seul code Python est le programme que `forge` embarque (`src/blender.py.txt`) et donne à `blender -b` avec la scène déjà vérifiée : Blender ne se pilote qu'en Python.
 
-Les objets manufacturés, le mobilier, l'architecture et les accessoires de jeu sont bien reproduits. Un visage, un animal réaliste ou un tissu drapé n'en restent qu'une approximation, que l'agent annonce avant de commencer. Le squelette est un squelette de prototype : pièces rigides ou poids automatiques simples, deux modèles (humanoïde, quadrupède), pas de contrôleurs ni d'IK.
+### Limites
 
-## Garde-fous
+Objets manufacturés, mobilier, architecture et accessoires de jeu sont bien reproduits. Un visage, un animal réaliste ou un tissu drapé restent une approximation, que l'agent annonce avant de commencer. Le squelette est un squelette de prototype : pièces rigides ou poids automatiques simples, deux modèles (humanoïde, quadrupède), sans contrôleurs ni IK.
+
+### Garde-fous
 
 - Aucun personnage, logo ni design protégé de tiers n'est copié, et aucune personne réelle reconnaissable n'est modélisée.
-- Pas de service payant sans l'accord de l'utilisateur. La clé Meshy n'est jamais affichée, écrite ni envoyée ailleurs qu'à l'API : le téléchargement du modèle (lien signé) part sans elle.
+- Pas de service payant sans l'accord de l'utilisateur. La clé Meshy n'est jamais affichée, écrite ni envoyée ailleurs qu'à l'API.
 - L'agent ne publie ni ne vend rien : il livre les fichiers.
+
+---
+
+## English
+
+A [Claude Code](https://claude.com/claude-code) skill to **prototype 3D game assets in Blender** from a description or a reference image. The agent describes the model as volumes, materials and modifiers in a JSON file; the Rust tool `forge` checks the scene, builds the model with headless Blender, optionally gives it a skeleton with two test animations, exports it, renders it from several angles and checks the result.
+
+The scene format and the tool's messages are in French (`forme`, `materiau`, `squelette`…).
+
+### Prototyping examples
+
+**A rigged character, ready to move in the engine** (the goblin above). Head, tunic and hat are `sections` (successive cross-sections, like a potter); ears and fingers are `meche` (a tube tapering along a path); the axe head is an extruded `profil`. One line adds the skeleton: `"squelette": "humanoide"` (scene excerpt in the French section). The `.glb` comes out with "respiration" (breathing) and "marche" (walk) animations. The report says which bone each part follows; a wrong one is fixed with `"os": "<bone>"` on the part.
+
+**A four-legged creature made of blocks, to test a silhouette in game**: body, head, four legs and a tail as `cube` and `cylindre`, plus `"squelette": "quadrupede"`. In a minute it walks in the engine, at the right scale.
+
+**A final prop or set piece**: the lantern in [`exemple-scene.json`](exemple-scene.json) (7 parts, bevels, glass, circular array of posts). Hard-surface objects, weapons, furniture and buildings don't need another tool.
+
+**A near-final character** from an image: `forge meshy` (below) produces a textured model that the forge imports and that is rigged the same way.
+
+### What it does
+
+1. **Brief**: use (game, render, 3D print), style, real dimensions, triangle budget.
+2. **Reference reading**, if an image is given: silhouette, proportions, materials, split into volumes.
+3. **Scene** `scene.json`: 15 shapes (cross-sections, strand, extruded profile, lathe, tube, metaballs, .glb import…), 14 modifiers (sculpt, bevel, boolean, array, mirror, deform…) and PBR materials, checked by `forge verifie`.
+4. **Build** with `forge construit`: an editable `.blend`, `.glb`, `.fbx`, `.obj` or `.stl` exports, EEVEE or Cycles renders from several angles, a contact sheet next to the reference, and a measured report.
+5. **Prototype skeleton** (`"squelette": "humanoide"` or `"quadrupede"`, or hand-placed bones): bones are placed from the model, each part follows its bone (or gets automatic weights if the mesh is one piece), a `pose-test` view shows the model bent, and the `.glb` gets "respiration" and "marche" animations.
+6. **Fidelity loop and checks**: the agent compares the sheet with the reference and fixes the scene; the forge checks budget, dimensions, degenerate faces and open edges.
+
+Two modes:
+- **prototype** (`forge construit`): everything is built locally, no external service;
+- **near-final** (`forge meshy`): the paid [Meshy](https://www.meshy.ai) API turns an image into a textured model; the forge imports it, scales it, renders it next to the reference and checks it, then the agent retouches it in the scene.
+
+### Install
+
+```bash
+git clone https://github.com/protocolsafe/blender-forge-prototypages-game ~/.claude/skills/blender-forge-prototypages-game
+```
+
+You need Rust (`cargo`) to build `forge` on first use, and Blender 4.2 or later, on the PATH or set in `FORGE_BLENDER`. Blender runs with `--factory-startup --offline-mode`: no user add-ons, no network. Only the `meshy` command uses the network (api.meshy.ai), and only when you run it.
+
+### The Meshy key
+
+`forge meshy` reads the key from the `MESHY_API_KEY` environment variable, nowhere else:
+
+1. Pro plan or higher on meshy.ai (the API is not available on the free plan);
+2. create the key at https://www.meshy.ai/settings/api;
+3. `export MESHY_API_KEY='msy_…'` in the terminal that starts Claude Code, or that line in `~/.bashrc` (a personal file, outside any repository).
+
+Never in a repository file or in a conversation. Without a key, the command refuses and explains where to create one.
+
+### The tool alone
+
+```bash
+cargo run -q --release -- verifie exemple-scene.json
+cargo run -q --release -- construit exemple-scene.json --sortie lanterne --formats glb,stl
+cargo run -q --release -- construit gobelin.json --sortie gobelin --moteur cycles --echantillons 128
+cargo run -q --release -- meshy character.png --sortie hero --hauteur 1.7 --budget 20000
+cargo run -q --release -- script   # the embedded Blender program, for review
+```
+
+Exit codes: 0 compliant, 1 defect found, 2 scene rejected or Blender failure. The only Python code is the program `forge` embeds (`src/blender.py.txt`) and hands to `blender -b` with the already checked scene: Blender can only be driven in Python.
+
+### Limits
+
+Manufactured objects, furniture, architecture and game props come out well. A face, a realistic animal or draped cloth stay an approximation, which the agent says before starting. The skeleton is a prototype skeleton: rigid parts or simple automatic weights, two templates (humanoid, quadruped), no controllers or IK.
+
+### Safeguards
+
+- No third-party character, logo or protected design is copied, and no recognisable real person is modelled.
+- No paid service without the user's consent. The Meshy key is never shown, written, or sent anywhere but the API.
+- The agent publishes and sells nothing: it delivers the files.
