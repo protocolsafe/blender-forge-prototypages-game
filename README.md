@@ -1,6 +1,6 @@
-# blender-forge
+# blender-forge-prototypages-game
 
-Une skill [Claude Code](https://claude.com/claude-code) pour créer des **modèles 3D dans Blender** à partir d'une description ou d'une image de référence. L'agent décrit l'objet en volumes, matériaux et modificateurs ; l'outil Rust `forge` vérifie la scène, construit le modèle avec Blender sans fenêtre, l'exporte, le rend sous plusieurs angles et contrôle le résultat.
+Une skill [Claude Code](https://claude.com/claude-code) pour **prototyper des assets de jeu 3D dans Blender** à partir d'une description ou d'une image de référence : modèle, squelette « bancal » et animations de test. L'agent décrit l'objet en volumes, matériaux et modificateurs ; l'outil Rust `forge` vérifie la scène, construit le modèle avec Blender sans fenêtre, l'exporte, le rend sous plusieurs angles et contrôle le résultat.
 
 Par [Protocol Safe](https://www.protocol-safe.fr). Licence MIT.
 
@@ -16,6 +16,7 @@ Par [Protocol Safe](https://www.protocol-safe.fr). Licence MIT.
    - un rapport mesuré.
 5. **Boucle de fidélité** : l'agent compare la planche à la référence et corrige la scène jusqu'à ce que le résultat soit fidèle.
 6. **Contrôle** : budget de triangles, cotes attendues, objets vides, faces dégénérées et arêtes ouvertes (pour l'impression).
+7. **Squelette de prototype** (`"squelette": "humanoide"` ou `"quadrupede"`) : les os se placent d'après le modèle, chaque pièce suit son os (ou se pèse toute seule si le maillage est d'un seul tenant), une vue `pose-test` montre le modèle plié, et le `.glb` reçoit deux animations de test, « respiration » et « marche ». Assez pour voir un personnage bouger dans le moteur ; pas un rig de production.
 
 Deux modes :
 - **prototype** (`forge construit`) : tout est construit en local à partir de la scène, sans service extérieur ;
@@ -24,7 +25,7 @@ Deux modes :
 ## Installer
 
 ```bash
-git clone https://github.com/protocolsafe/blender-forge ~/.claude/skills/blender-forge
+git clone https://github.com/protocolsafe/blender-forge-prototypages-game ~/.claude/skills/blender-forge-prototypages-game
 ```
 
 Il faut Rust (`cargo`) pour compiler `forge` au premier appel, et Blender 4.2 ou plus, dans le PATH ou indiqué par `FORGE_BLENDER`. Blender se lance avec `--factory-startup --offline-mode` : aucun module complémentaire de l'utilisateur, aucun accès réseau. Seule la commande `meshy` appelle le réseau (api.meshy.ai), et seulement quand on la lance.
@@ -39,13 +40,23 @@ MESHY_API_KEY=… cargo run -q --release -- meshy personnage.png --sortie heros 
 cargo run -q --release -- script   # le programme Blender embarqué, pour relecture
 ```
 
+### La clé Meshy
+
+`forge meshy` lit la clé dans la variable d'environnement `MESHY_API_KEY`, nulle part ailleurs :
+
+1. offre Pro ou plus sur meshy.ai (l'API n'est pas ouverte à l'offre gratuite) ;
+2. clé créée sur https://www.meshy.ai/settings/api ;
+3. `export MESHY_API_KEY='msy_…'` dans le terminal qui lance Claude Code (ou cette ligne dans `~/.bashrc`, fichier personnel hors dépôt).
+
+Jamais dans un fichier du dépôt ni dans une conversation. Sans clé, la commande refuse et explique où la créer.
+
 Codes de sortie : 0 conforme, 1 défaut trouvé, 2 scène refusée ou échec de Blender.
 
 Blender ne se pilote qu'en Python. Le seul code Python est donc le programme que `forge` embarque (`src/blender.py.txt`) et donne à `blender -b` avec la scène déjà vérifiée. Il ne s'exécute qu'avec cette scène.
 
 ## Limites
 
-Les objets manufacturés, le mobilier, l'architecture et les accessoires de jeu sont bien reproduits. Un visage, un animal réaliste ou un tissu drapé n'en restent qu'une approximation, que l'agent annonce avant de commencer.
+Les objets manufacturés, le mobilier, l'architecture et les accessoires de jeu sont bien reproduits. Un visage, un animal réaliste ou un tissu drapé n'en restent qu'une approximation, que l'agent annonce avant de commencer. Le squelette est un squelette de prototype : pièces rigides ou poids automatiques simples, deux modèles (humanoïde, quadrupède), pas de contrôleurs ni d'IK.
 
 ## Garde-fous
 

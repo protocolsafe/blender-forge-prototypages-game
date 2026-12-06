@@ -1,9 +1,9 @@
 ---
-name: blender-forge
-description: Créer un modèle 3D dans Blender à partir d'une description ou d'une image de référence (accessoire, mobilier, objet, décor, pièce technique, asset de jeu). La scène est décrite dans un JSON de formes, modificateurs et matériaux PBR ; l'outil Rust forge la vérifie, construit le modèle avec Blender sans fenêtre, l'exporte (.blend, .glb, .stl, .obj, .fbx), le rend sous plusieurs angles et contrôle triangles, cotes et maillage.
+name: blender-forge-prototypages-game
+description: Prototyper un asset de jeu 3D dans Blender à partir d'une description ou d'une image de référence (personnage, créature, accessoire, mobilier, décor, pièce technique). La scène est décrite dans un JSON de formes, modificateurs et matériaux PBR ; l'outil Rust forge la vérifie, construit le modèle avec Blender sans fenêtre, lui pose au besoin un squelette avec une pose et deux animations de test, l'exporte (.blend, .glb, .stl, .obj, .fbx), le rend sous plusieurs angles et contrôle triangles, cotes et maillage. Mode quasi final par l'API Meshy (image vers modèle texturé), sur clé et accord de l'utilisateur.
 ---
 
-# Forge 3D
+# Forge 3D de prototypage de jeu
 
 ## Quand
 Dès qu'il faut un modèle 3D réel, et pas une image : un asset de jeu, un objet pour une maquette, une pièce à imprimer, un décor. L'entrée est une description, une image de référence, ou les deux.
@@ -22,6 +22,17 @@ Dès qu'il faut un modèle 3D réel, et pas une image : un asset de jeu, un obje
   - La clé vient de `MESHY_API_KEY` (jamais dans un fichier ni dans le chat). L'API demande une offre payante (Pro ou plus) et chaque tâche consomme des crédits : **une génération n'a lieu qu'après le « oui » de l'utilisateur**, une image à la fois. Sans clé, la commande refuse et tu restes en prototype.
   - Si la forge s'arrête pendant l'attente, `--reprend <tâche>` récupère le modèle sans payer une seconde fois (l'identifiant est affiché et noté dans `<d>/<nom>-meshy.json`).
   - Un modèle obtenu sur l'offre gratuite du site est sous licence CC BY 4.0 (attribution obligatoire) ; avec une offre payante, il est privé. Un `.glb` téléchargé à la main s'importe de la même façon (forme `importe`).
+  - Un modèle Meshy se rigue comme un prototype : ajoute `"squelette": "humanoide"` à `<nom>-scene.json` (voir « Squelette et animations de test »).
+
+### Brancher la clé Meshy
+La forge lit la clé dans la variable d'environnement `MESHY_API_KEY` de la session qui la lance, et nulle part ailleurs. C'est l'utilisateur qui la pose, jamais l'agent :
+
+1. Offre Pro ou plus sur https://www.meshy.ai/settings/subscription (l'offre gratuite n'ouvre pas l'API).
+2. Clé créée sur https://www.meshy.ai/settings/api (elle commence par `msy_`). Elle ne se colle ni dans le chat, ni dans un fichier du dépôt.
+3. Dans le terminal, avant de lancer la session : `export MESHY_API_KEY='msy_…'`, puis `./run.sh`. Pour la garder d'une fois sur l'autre, la même ligne `export` va dans `~/.bashrc` (fichier personnel, hors dépôt).
+4. Vérification sans dépense : `forge meshy` sans clé refuse et explique où la créer ; avec une clé refusée, Meshy répond 401 et la forge le dit.
+
+L'agent ne lit, n'affiche ni ne recopie jamais la clé : il vérifie seulement que la commande ne refuse pas.
 
 ## Méthode
 1. **Brief.** Note l'usage (jeu temps réel, rendu, impression 3D), le style (réaliste, stylisé, low-poly), les cotes réelles en mètres et le budget de triangles :
@@ -87,7 +98,8 @@ L'unité est le mètre et Z est la hauteur. Le sol est à z = 0 : pose l'objet d
 - `decale` : déplace la géométrie par rapport à l'origine de l'objet, ce qui sert de pivot ;
 - `parent` : la position devient relative à ce parent ;
 - `zones` : des zones de couleur peintes sur la surface, sans géométrie ajoutée : taches de pelage, joues rosées, museau clair, marques d'oreilles, bout de queue, salissures. Chaque zone : `couleur` `"#rrggbb"`, `centre` [x, y, z] en coordonnées de la scène, `rayon` ou `taille` [x, y, z] (les demi-axes d'un ellipsoïde), `douceur` de 0 à 1 (bord net à fondu, 0,15 par défaut), `bruit` de 0 à 1 (bord déchiré, 0,3 à 0,6 pour une tache de pelage). Jusqu'à 24 par objet ; elles suivent l'objet après une `fusion`. Ne pose jamais une tache en volume : elle ressortirait comme une bosse ;
-- `outil: true` : objet invisible et non exporté, qui sert de forme de coupe aux booléens.
+- `outil: true` : objet invisible et non exporté, qui sert de forme de coupe aux booléens ;
+- `os` : avec un `squelette`, l'os que l'objet suit, ou `"auto"` (voir ci-dessous).
 
 **Modificateurs** (`modifs`, appliqués dans l'ordre) :
 
@@ -143,6 +155,21 @@ L'éclairage studio par défaut est étalonné : la face éclairée d'une matiè
 - **Rendu final en Cycles.** Le rendu final se fait avec `--moteur cycles --echantillons 96` (une carte graphique suffit, environ 15 s par vue). L'aperçu sert seulement aux tours de fidélité.
 - **Budget tenu, polygones où ils se voient.** Mets des segments sur les courbes visibles et peu sur les faces plates. Ajoute `decimation` si le rapport dépasse le budget.
 - **Asset propre.** Garde une origine à la base, l'échelle réelle et un nom par objet. Ne laisse aucune face dégénérée. Avec `"imprimable": true`, aucune arête ouverte n'est tolérée.
+
+## Squelette et animations de test
+Pour voir un personnage bouger dans le moteur avant l'asset final. Le rig est volontairement « bancal » : chaque pièce suit un os d'un bloc, comme un jouet articulé. Il suffit pour juger silhouette, proportions et lecture en mouvement ; un rig de production (poids fins, contrôleurs, IK) reste le travail d'un rigger.
+
+```json
+"squelette": "humanoide"
+"squelette": {"modele": "quadrupede", "os": [{"nom": "oreille.G", "tete": [0.05, -0.3, 0.7], "queue": [0.07, -0.3, 0.8], "parent": "tete"}], "animations": true, "pose_test": true}
+```
+
+- `modele` : `humanoide` (bassin, torse, tete, bras_haut/bras_bas, cuisse/jambe, côtés `.G` et `.D`) ou `quadrupede` (bassin, torse, cou, tete, queue, patte_av_haut/bas, patte_ar_haut/bas). Les os se placent tout seuls d'après le modèle, qui regarde vers -Y (vue de face) et a la gauche du personnage en +X. Bras le long du corps, ou écartés en T ou en A.
+- `os` : des os ajoutés à la main (`tete` et `queue` en mètres, `parent` facultatif) ; un nom déjà pris par le modèle le déplace. Sans `modele`, seuls ces os existent.
+- Attache de chaque objet : sans `os`, l'os le plus proche de son volume (une jambe d'un seul bloc suit la cuisse, un tibia seul suit le tibia) ; un enfant (`parent`) suit son parent. `"os": "bras_haut.G"` l'impose. Un maillage d'un seul tenant (forme `importe`, `fusion`, `remaillage`) se pèse tout seul (`"auto"`) entre les os voisins : le tronc compte comme épais, un membre comme fin.
+- `animations` (vrai par défaut) : « respiration » (2 s, en boucle) et « marche » (1 s, en boucle), dans le `.glb` et le `.fbx`. Un os absent est simplement ignoré.
+- `pose_test` (vrai par défaut) : une vue `pose-test` de trois quarts sur la planche, bras levés, coude et genou pliés, tête tournée. Une pièce qui se détache, un poignet qui s'étire ou un flanc qui suit le bras se voient là.
+- Le rapport donne `squelette.attaches` : l'os suivi par chaque objet. Une attache fausse se corrige par `os` sur l'objet.
 
 ## Limites, à dire franchement
 - Ce qui se décompose en volumes est bien reproduit : objets manufacturés, mobilier, architecture, accessoires, armes de jeu stylisées, véhicules simples.

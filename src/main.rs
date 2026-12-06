@@ -1,4 +1,4 @@
-//! Forge 3D (skill blender-forge) : une scène décrite en JSON devient un modèle Blender (.blend, .glb…),
+//! Forge 3D (skill blender-forge-prototypages-game) : une scène décrite en JSON devient un modèle Blender (.blend, .glb…),
 //! des rendus sous plusieurs angles et un rapport mesuré (triangles, cotes, arêtes ouvertes).
 //! Blender ne se pilote qu'en Python : forge embarque son programme Blender, le donne à `blender -b`
 //! avec la scène déjà vérifiée et normalisée, puis contrôle le résultat.
@@ -13,7 +13,7 @@ use std::process::{Command, ExitCode};
 
 const PROGRAMME_BLENDER: &str = include_str!("blender.py.txt");
 
-const AIDE: &str = "Forge 3D (skill blender-forge) : une scène JSON devient un modèle Blender vérifié.
+const AIDE: &str = "Forge 3D (skill blender-forge-prototypages-game) : une scène JSON devient un modèle Blender vérifié.
 
   forge verifie   <scene.json>                    vérifie la scène sans lancer Blender
   forge construit <scene.json> --sortie <dossier> [--formats glb,stl,obj,fbx] [--vues trois-quarts,face,profil,dessus]
@@ -1003,7 +1003,136 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
             );
         }
     }
+    verifie_squelette(&mut c, obj.get("squelette"), &objets, &mut n);
     (c, n)
+}
+
+const OS_HUMANOIDE: [&str; 11] = [
+    "bassin", "torse", "tete", "bras_haut.G", "bras_bas.G", "bras_haut.D", "bras_bas.D",
+    "cuisse.G", "jambe.G", "cuisse.D", "jambe.D",
+];
+const OS_QUADRUPEDE: [&str; 13] = [
+    "bassin", "torse", "cou", "tete", "queue", "patte_av_haut.G", "patte_av_bas.G", "patte_av_haut.D",
+    "patte_av_bas.D", "patte_ar_haut.G", "patte_ar_bas.G", "patte_ar_haut.D", "patte_ar_bas.D",
+];
+
+/// Squelette « bancal » de prototype : un modèle d'os placé tout seul sur le personnage (humanoide, quadrupede),
+/// complété ou remplacé par des os donnés à la main ; chaque objet suit un os (attache rigide) ou se pèse tout
+/// seul (« auto », pour un maillage d'un seul tenant). Normalisé en {modele, os, animations, pose_test}.
+fn verifie_squelette(c: &mut Constats, sq: Option<&Value>, objets: &[Value], n: &mut Value) {
+    let ou = "« squelette »";
+    let Some(sq) = sq else {
+        for o in objets {
+            if o.get("os").is_some() {
+                c.err(format!("objet « {} » : « os » sans « squelette » dans la scène", o["nom"].as_str().unwrap_or("?")));
+            }
+        }
+        return;
+    };
+    let d = match sq {
+        Value::String(m) => json!({"modele": m}),
+        Value::Object(_) => sq.clone(),
+        _ => {
+            c.err(format!("{ou} : \"humanoide\", \"quadrupede\" ou {{ modele?, os?, animations?, pose_test? }}"));
+            return;
+        }
+    };
+    let mut noms: Vec<String> = Vec::new();
+    let modele = match d.get("modele").map(Value::as_str) {
+        None => None,
+        Some(Some(m @ ("humanoide" | "quadrupede"))) => {
+            let l: &[&str] = if m == "humanoide" { &OS_HUMANOIDE } else { &OS_QUADRUPEDE };
+            noms.extend(l.iter().map(|x| x.to_string()));
+            Some(m)
+        }
+        _ => {
+            c.err(format!("{ou} : « modele » humanoide ou quadrupede"));
+            None
+        }
+    };
+    let mut os = Vec::new();
+    match d.get("os") {
+        None => {}
+        Some(Value::Array(l)) if l.len() <= 64 => {
+            let mut vus = HashSet::new();
+            for (j, b) in l.iter().enumerate() {
+                let oub = format!("{ou}, os n°{}", j + 1);
+                let Some(nom) = b["nom"].as_str().filter(|t| !t.trim().is_empty()) else {
+                    c.err(format!("{oub} : « nom » obligatoire"));
+                    continue;
+                };
+                if !vus.insert(nom.to_string()) {
+                    c.err(format!("{oub} : « {nom} » en double"));
+                }
+                let (t, q) = (vecteur(b.get("tete"), 3), vecteur(b.get("queue"), 3));
+                match (&t, &q) {
+                    (Some(t), Some(q)) if t.iter().zip(q).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt() >= 1e-4 => {}
+                    _ => c.err(format!("{oub} : « tete » et « queue » [x, y, z] distinctes (en mètres)")),
+                }
+                if !noms.iter().any(|x| x == nom) {
+                    noms.push(nom.to_string());
+                }
+                let mut e = json!({"nom": nom, "tete": t, "queue": q});
+                if let Some(p) = b.get("parent") {
+                    e["parent"] = p.clone();
+                }
+                os.push(e);
+            }
+            for e in &os {
+                if let Some(p) = e.get("parent") {
+                    if !p.as_str().is_some_and(|p| noms.iter().any(|x| x == p) && p != e["nom"]) {
+                        c.err(format!("{ou}, os « {} » : « parent » doit nommer un autre os", e["nom"].as_str().unwrap_or("?")));
+                    }
+                }
+            }
+            let parents: HashMap<&str, &str> = os
+                .iter()
+                .filter_map(|e| Some((e["nom"].as_str()?, e["parent"].as_str()?)))
+                .collect();
+            for depart in parents.keys() {
+                let (mut cur, mut vus) = (*depart, HashSet::new());
+                while let Some(p) = parents.get(cur) {
+                    if !vus.insert(cur) {
+                        c.err(format!("{ou}, os « {depart} » : boucle de parents"));
+                        break;
+                    }
+                    cur = p;
+                }
+            }
+        }
+        _ => c.err(format!("{ou} : « os » : une liste de 1 à 64 os {{ nom, tete, queue, parent? }}")),
+    }
+    if noms.is_empty() {
+        c.err(format!("{ou} : aucun os (donner « modele » ou « os »)"));
+    }
+    let mut drapeau = |k: &str| match d.get(k) {
+        None => true,
+        Some(Value::Bool(b)) => *b,
+        _ => {
+            c.err(format!("{ou} : « {k} » true ou false"));
+            true
+        }
+    };
+    let (animations, pose_test) = (drapeau("animations"), drapeau("pose_test"));
+    for (k, _) in d.as_object().into_iter().flatten() {
+        if !["modele", "os", "animations", "pose_test"].contains(&k.as_str()) {
+            c.err(format!("{ou} : clé « {k} » inconnue (modele, os, animations, pose_test)"));
+        }
+    }
+    for (i, o) in objets.iter().enumerate() {
+        let Some(b) = o.get("os") else { continue };
+        let ouo = format!("objet « {} »", o["nom"].as_str().unwrap_or("?"));
+        if o["outil"].as_bool().unwrap_or(false) {
+            c.err(format!("{ouo} : un outil ne suit pas d'os"));
+        }
+        match b.as_str() {
+            Some("auto") => {}
+            Some(b) if noms.iter().any(|x| x == b) => {}
+            _ => c.err(format!("{ouo} : « os » \"auto\" ou le nom d'un os ({})", noms.join(", "))),
+        }
+        n["objets"][i]["os"] = b.clone();
+    }
+    n["squelette"] = json!({"modele": modele, "os": os, "animations": animations, "pose_test": pose_test});
 }
 
 fn lit_json(chemin: &Path) -> R<Value> {
@@ -1470,6 +1599,45 @@ mod tests {
         assert!((lineaire(0.5) - 0.214).abs() < 1e-3);
         assert_eq!(base_fichier("Chaise d'été n°2 !"), "chaise-d-ete-n-2");
         assert_eq!(base_fichier("///"), "modele");
+    }
+
+    #[test]
+    fn squelette() {
+        let cube = |nom: &str, os: Value| {
+            let mut o = json!({"nom": nom, "forme": "cube", "taille": [1, 1, 1], "materiau": "bois"});
+            if !os.is_null() {
+                o["os"] = os;
+            }
+            o
+        };
+        let mut s = scene(json!([cube("corps", Value::Null), cube("bras", json!("bras_haut.G")), cube("cape", json!("auto"))]));
+        s["squelette"] = json!("humanoide");
+        let (c, n) = verifie_scene(&s);
+        assert!(c.erreurs.is_empty(), "{:?}", c.erreurs);
+        assert_eq!(n["squelette"], json!({"modele": "humanoide", "os": [], "animations": true, "pose_test": true}));
+        // os donnés à la main, branchés sur le modèle ; animations coupées
+        s["squelette"] = json!({"modele": "quadrupede", "animations": false, "os": [
+            {"nom": "oreille", "tete": [0, 0, 1], "queue": [0, 0, 1.1], "parent": "tete"}]});
+        s["objets"][1]["os"] = json!("oreille");
+        let (c, n) = verifie_scene(&s);
+        assert!(c.erreurs.is_empty(), "{:?}", c.erreurs);
+        assert_eq!(n["squelette"]["animations"], false);
+        // erreurs : modèle inconnu, os inconnu, os sans longueur, parent absent, boucle, clé inconnue, os sans squelette
+        s["squelette"] = json!({"modele": "dragon", "couleur": 1, "os": [
+            {"nom": "a", "tete": [0, 0, 0], "queue": [0, 0, 0]},
+            {"nom": "b", "tete": [0, 0, 0], "queue": [0, 0, 1], "parent": "c"},
+            {"nom": "c", "tete": [0, 0, 0], "queue": [0, 0, 1], "parent": "b"},
+            {"nom": "d", "tete": [0, 0, 0], "queue": [0, 0, 1], "parent": "zz"}]});
+        let (c, _) = verifie_scene(&s);
+        let e = c.erreurs.join(" | ");
+        for attendu in ["« modele »", "nom d'un os", "distinctes", "boucle", "« couleur » inconnue", "« parent » doit nommer"] {
+            assert!(e.contains(attendu), "{attendu} absent de : {e}");
+        }
+        let mut s = scene(json!([cube("corps", json!("torse"))]));
+        let (c, _) = verifie_scene(&s);
+        assert!(c.erreurs.iter().any(|x| x.contains("sans « squelette »")), "{:?}", c.erreurs);
+        s["squelette"] = json!(3);
+        assert!(!verifie_scene(&s).0.erreurs.is_empty());
     }
 
     #[test]
