@@ -1,9 +1,6 @@
 # blender-forge-prototypages-game
 
-![Gobelin chibi prototypé avec la forge / chibi goblin prototyped with the forge](exemples/gobelin-planche.jpg)
-
-*Gobelin chibi : 59 pièces décrites en JSON, 29 936 triangles, squelette de 11 os, rendu Cycles avec contour. Au centre, la vue « pose de test » : le squelette plie bras, genoux et tête.*<br>
-*Chibi goblin: 59 parts described in JSON, 29,936 triangles, an 11-bone skeleton, Cycles render with outline. Centre: the "pose test" view, where the skeleton bends arms, knees and head.*
+Prototypes de jeu 3D dans Blender : modèle, squelette et animations de test. / 3D game prototypes in Blender: model, skeleton and test animations.
 
 **[Français](#français) · [English](#english)** — par / by [Protocol Safe](https://www.protocol-safe.fr), licence MIT.
 
@@ -15,7 +12,11 @@ Une skill [Claude Code](https://claude.com/claude-code) pour **prototyper des as
 
 ### Exemples de prototypage
 
-**Un personnage riggé, prêt à bouger dans le moteur** (le gobelin ci-dessus). La tête, la tunique et le bonnet sont des `sections` (des coupes successives, comme un potier) ; les oreilles et les doigts des `meche` (un tube qui s'effile le long d'un chemin) ; le fer de la hache un `profil` extrudé. Une ligne suffit pour le squelette. Extrait de la scène (matériaux omis) :
+![Gobelin chibi prototypé avec la forge](exemples/gobelin-planche.jpg)
+
+*Gobelin chibi : 59 pièces, 29 936 triangles, squelette de 11 os, rendu Cycles avec contour. Au centre, la vue « pose de test » : le squelette plie bras, genoux et tête.*
+
+**Un personnage riggé, prêt à bouger dans le moteur.** La tête, la tunique et le bonnet sont des `sections` (des coupes successives, comme un potier) ; les oreilles et les doigts des `meche` (un tube qui s'effile le long d'un chemin) ; le fer de la hache un `profil` extrudé. Une ligne suffit pour le squelette. Extrait de la scène (matériaux omis) :
 
 ```json
 {
@@ -38,6 +39,12 @@ Une skill [Claude Code](https://claude.com/claude-code) pour **prototyper des as
 ```
 
 Le `.glb` sort avec les animations « respiration » et « marche ». Le rapport dit quel os suit chaque pièce ; une attache fausse se corrige par `"os": "<nom>"` sur la pièce.
+
+![Chaumière médiévale prototypée avec la forge](exemples/chaumiere-planche.jpg)
+
+*Chaumière médiévale : 570 pièces, 54 560 triangles, 10,95 × 8,27 × 7,95 m, rendu Cycles. Vues de trois-quarts, de face, de profil et de dessus, puis gros plans sur la porte, la fenêtre et le faîtage, et un dernier angle de trois-quarts.*
+
+**Un décor de jeu complet, à la bonne échelle.** Pas de squelette ici : un bâtiment de colombages et de torchis sur un soubassement de pierre, toit de chaume avec faîtage tressé en noisetier, cheminée de pierre et ses pots en terre cuite, porte en planches et pentures de fer, fenêtres à petits carreaux, volets, jardinière fleurie, banc, tonneau et bûches. Presque tout est en `cube` biseauté (476 cubes, 405 biseaux) : un léger biseau sur chaque pièce suffit à passer de la primitive à l'objet. Douze matériaux PBR (pierre, mortier, torchis, bois, planche, chaume, noisetier, fer, verre, terre cuite, fleur, feuille) et une hauteur contrôlée par la forge (7,95 m, à 5 cm près).
 
 **Une créature à quatre pattes, en blocs, pour tester une silhouette en jeu** : un corps, une tête, quatre pattes et une queue en `cube` et `cylindre`, plus `"squelette": "quadrupede"`. En une minute, elle marche dans le moteur, à la bonne échelle.
 
@@ -108,7 +115,39 @@ The scene format and the tool's messages are in French (`forme`, `materiau`, `sq
 
 ### Prototyping examples
 
-**A rigged character, ready to move in the engine** (the goblin above). Head, tunic and hat are `sections` (successive cross-sections, like a potter); ears and fingers are `meche` (a tube tapering along a path); the axe head is an extruded `profil`. One line adds the skeleton: `"squelette": "humanoide"` (scene excerpt in the French section). The `.glb` comes out with "respiration" (breathing) and "marche" (walk) animations. The report says which bone each part follows; a wrong one is fixed with `"os": "<bone>"` on the part.
+![Chibi goblin prototyped with the forge](exemples/gobelin-planche.jpg)
+
+*Chibi goblin: 59 parts, 29,936 triangles, an 11-bone skeleton, Cycles render with outline. Centre: the "pose test" view, where the skeleton bends arms, knees and head.*
+
+**A rigged character, ready to move in the engine.** Head, tunic and hat are `sections` (successive cross-sections, like a potter); ears and fingers are `meche` (a tube tapering along a path); the axe head is an extruded `profil`. One line adds the skeleton. Scene excerpt (materials left out):
+
+```json
+{
+  "nom": "Gobelin chibi",
+  "budget_triangles": 35000,
+  "cotes": {"z": 0.96, "tolerance": 0.1},
+  "squelette": "humanoide",
+  "rendu": {"contour": true},
+  "objets": [
+    {"nom": "tete", "forme": "sections", "materiau": "peau", "sections": [
+      {"z": 0.45, "rx": 0.07, "ry_avant": 0.06, "ry_arriere": 0.05},
+      {"z": 0.55, "rx": 0.2, "ry_avant": 0.165, "ry_arriere": 0.15},
+      {"z": 0.7, "rx": 0.19, "ry_avant": 0.15, "ry_arriere": 0.14}]},
+    {"nom": "oreille.G", "forme": "meche", "materiau": "peau",
+     "chemin": [[0.17, 0.01, 0.62], [0.31, 0.05, 0.68], [0.45, 0.085, 0.675]], "rayons": [0.06, 0.05, 0.0], "os": "tete"},
+    {"nom": "fer_hache", "forme": "profil", "materiau": "metal",
+     "points": [[0.06, 0.04], [-0.13, 0.04], [-0.07, -0.12]], "profondeur": 0.026, "position": [-0.25, -0.05, 0.4]}
+  ]
+}
+```
+
+The `.glb` comes out with "respiration" (breathing) and "marche" (walk) animations. The report says which bone each part follows; a wrong one is fixed with `"os": "<bone>"` on the part.
+
+![Medieval thatched cottage prototyped with the forge](exemples/chaumiere-planche.jpg)
+
+*Medieval thatched cottage: 570 parts, 54,560 triangles, 10.95 × 8.27 × 7.95 m, Cycles render. Three-quarter, front, side and top views, then close-ups of the door, window and ridge, and a last three-quarter angle.*
+
+**A complete game set piece, at real scale.** No skeleton here: a half-timbered, wattle-and-daub building on a stone base, a thatched roof with a woven hazel ridge, a stone chimney with terracotta pots, a plank door with iron hinges, small-paned windows, shutters, a flower box, a bench, a barrel and logs. Almost everything is a bevelled `cube` (476 cubes, 405 bevels): a slight bevel on each part is enough to turn a primitive into an object. Twelve PBR materials (stone, mortar, daub, wood, plank, thatch, hazel, iron, glass, terracotta, flower, leaf) and a height checked by the forge (7.95 m, within 5 cm).
 
 **A four-legged creature made of blocks, to test a silhouette in game**: body, head, four legs and a tail as `cube` and `cylindre`, plus `"squelette": "quadrupede"`. In a minute it walks in the engine, at the right scale.
 
