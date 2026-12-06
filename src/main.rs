@@ -23,7 +23,7 @@ const AIDE: &str = "Forge 3D (skill blender-forge) : une scène JSON devient un 
 Blender 4.2 ou plus : `blender` dans le PATH, ou son chemin dans FORGE_BLENDER.
 Code de sortie : 0 conforme, 1 défaut trouvé, 2 usage, scène invalide ou échec de Blender.";
 
-const FORMES: [&str; 12] = [
+const FORMES: [&str; 13] = [
     "cube",
     "plan",
     "sphere",
@@ -34,6 +34,7 @@ const FORMES: [&str; 12] = [
     "profil",
     "revolution",
     "tube",
+    "meche",
     "metaboules",
     "maillage",
 ];
@@ -231,6 +232,11 @@ fn etendue(o: &Value) -> f64 {
         "tube" => points(o.get("chemin"), 3).map_or(0.0, |p| {
             ecart(&p) + 2.0 * nombre(o.get("rayon")).unwrap_or(0.0)
         }),
+        "meche" => points(o.get("chemin"), 3).map_or(0.0, |p| {
+            let r = o["rayons"].as_array().into_iter().flatten()
+                .filter_map(|r| nombre(Some(r))).fold(0.0, f64::max);
+            ecart(&p) + 2.0 * r
+        }),
         "metaboules" => o["boules"].as_array().map_or(0.0, |bs| {
             let p: Vec<Vec<f64>> = bs
                 .iter()
@@ -307,6 +313,26 @@ fn verifie_forme(c: &mut Constats, ou: &str, o: &Value) {
                 ));
             }
             borne(c, ou, "rayon", o.get("rayon"), 1e-6, 1e6, true);
+        }
+        "meche" => {
+            let n = points(o.get("chemin"), 3).map(|p| p.len());
+            if n.is_none_or(|n| n < 2) {
+                c.err(format!("{ou} : « chemin » [[x, y, z], …] : au moins 2 points"));
+            }
+            let rayons_ok = o["rayons"].as_array().is_some_and(|rs| {
+                let v: Vec<f64> = rs.iter().filter_map(|r| nombre(Some(r))).collect();
+                v.len() == rs.len()
+                    && (v.len() == 2 || Some(v.len()) == n)
+                    && v.iter().all(|r| (0.0..1e6).contains(r))
+                    && v.iter().any(|r| *r > 0.0)
+            });
+            if !rayons_ok {
+                c.err(format!("{ou} : « rayons » [début, fin] ou un rayon par point du chemin, positifs ou nuls (0 = pointe)"));
+            }
+            borne(c, ou, "aplati", o.get("aplati"), 0.05, 1.0, false);
+            if o.get("haut").is_some() && vecteur(o.get("haut"), 3).is_none_or(|h| h.iter().all(|x| *x == 0.0)) {
+                c.err(format!("{ou} : « haut » [x, y, z] non nul : la direction de l'épaisseur quand la mèche est aplatie"));
+            }
         }
         "metaboules" => {
             let ok = o["boules"].as_array().is_some_and(|bs| {
@@ -635,6 +661,40 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
             Some(_) => c.err(format!(
                 "{ou} : « materiau » doit nommer une entrée de « materiaux »"
             )),
+        }
+        if let Some(zs) = o.get("zones") {
+            match zs.as_array() {
+                Some(zs) if !zs.is_empty() && zs.len() <= 24 => {
+                    if o.get("materiau").is_none() {
+                        c.err(format!("{ou} : « zones » demande un « materiau » sur lequel peindre"));
+                    }
+                    let mut sortie = Vec::new();
+                    for (j, z) in zs.iter().enumerate() {
+                        let ouz = format!("{ou}, zone n°{}", j + 1);
+                        let col = z["couleur"].as_str().and_then(couleur_lin);
+                        if col.is_none() {
+                            c.err(format!("{ouz} : « couleur » en \"#rrggbb\""));
+                        }
+                        if vecteur(z.get("centre"), 3).is_none() {
+                            c.err(format!("{ouz} : « centre » [x, y, z] en coordonnées de la scène"));
+                        }
+                        let taille = match (nombre(z.get("rayon")), vecteur(z.get("taille"), 3)) {
+                            (Some(r), None) if r > 0.0 => Some(vec![r, r, r]),
+                            (None, Some(t)) if t.iter().all(|x| *x > 0.0) => Some(t),
+                            _ => None,
+                        };
+                        if taille.is_none() {
+                            c.err(format!("{ouz} : « rayon » ou « taille » [x, y, z] (demi-axes en mètres), strictement positifs"));
+                        }
+                        let douceur = borne(&mut c, &ouz, "douceur", z.get("douceur"), 0.0, 1.0, false).unwrap_or(0.15);
+                        let bruit = borne(&mut c, &ouz, "bruit", z.get("bruit"), 0.0, 1.0, false).unwrap_or(0.0);
+                        sortie.push(json!({"couleur": col, "centre": z["centre"], "taille": taille,
+                            "douceur": douceur, "bruit": bruit}));
+                    }
+                    n["objets"][i]["zones"] = Value::Array(sortie);
+                }
+                _ => c.err(format!("{ou} : « zones » : une liste de 1 à 24 zones")),
+            }
         }
         if let Some(p) = o.get("parent") {
             match p.as_str() {
@@ -1208,6 +1268,27 @@ mod tests {
         assert_eq!(n["rendu"]["sol"], false);
         assert_eq!(n["rendu"]["tonalite"], "fidele");
         assert_eq!(n["rendu"]["exposition"], 0.0);
+    }
+
+    #[test]
+    fn meche_et_zones() {
+        let ok = scene(json!([
+            {"nom": "a", "forme": "meche", "materiau": "bois", "chemin": [[0, 0, 0], [0, 0, 0.1], [0.02, 0, 0.2]],
+             "rayons": [0.02, 0.01, 0], "aplati": 0.4, "haut": [0, 1, 0],
+             "zones": [{"couleur": "#ffffff", "centre": [0, 0, 0.2], "rayon": 0.05, "bruit": 0.3}]}
+        ]));
+        let (c, n) = verifie_scene(&ok);
+        assert!(c.erreurs.is_empty(), "{:?}", c.erreurs);
+        assert_eq!(n["objets"][0]["zones"][0]["taille"], json!([0.05, 0.05, 0.05]));
+        assert_eq!(n["objets"][0]["zones"][0]["douceur"], 0.15);
+        let mauvais = scene(json!([
+            {"nom": "a", "forme": "meche", "materiau": "bois", "chemin": [[0, 0, 0], [0, 0, 1], [0, 0, 2]],
+             "rayons": [0.1, 0.1, 0.1, 0.1], "aplati": 0, "haut": [0, 0, 0]},
+            {"nom": "b", "forme": "cube", "taille": [1, 1, 1],
+             "zones": [{"couleur": "blanc", "centre": [0, 0], "rayon": -1, "douceur": 2}]}
+        ]));
+        let (c, _) = verifie_scene(&mauvais);
+        assert_eq!(c.erreurs.len(), 8, "{:?}", c.erreurs);
     }
 
     #[test]

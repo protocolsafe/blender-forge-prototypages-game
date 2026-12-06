@@ -187,6 +187,57 @@ def forme(o):
         sp.use_cyclic_u = bool(o.get("ferme"))
         bm.free()
         bm = depuis_objet(bpy.data.objects.new(o["nom"] + "_courbe", cu))
+    elif f == "meche":
+        # Tube effilé le long d'une courbe lisse (Catmull-Rom) : mèches de fourrure, oreilles, queue en panache,
+        # cornes, pétales. Rayon 0 = pointe ; « aplati » écrase la section dans la direction « haut ».
+        P = [Vector(c) for c in o["chemin"]]
+        ext = [P[0] + (P[0] - P[1])] + P + [P[-1] + (P[-1] - P[-2])]
+        pas, pts, ctrl = 10, [], []
+        for i in range(1, len(ext) - 2):
+            p0, p1, p2, p3 = ext[i - 1:i + 3]
+            for k in range(pas):
+                u = k / pas
+                pts.append(0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u
+                                  + (3 * p1 - p0 - 3 * p2 + p3) * u ** 3))
+                ctrl.append(i - 1 + u)
+        pts.append(P[-1])
+        ctrl.append(len(P) - 1)
+        rs = o["rayons"]
+        if len(rs) == 2:
+            lg = [0.0]
+            for a, b in zip(pts, pts[1:]):
+                lg.append(lg[-1] + (b - a).length)
+            ray = [rs[0] + (rs[1] - rs[0]) * (l / max(lg[-1], 1e-9)) ** 1.6 for l in lg]
+        else:
+            ray = [rs[int(c)] + (rs[min(int(c) + 1, len(rs) - 1)] - rs[int(c)]) * (c - int(c)) for c in ctrl]
+        nseg, apl = o.get("segments", 12), o.get("aplati", 1.0)
+        haut = Vector(o.get("haut", [0, 0, 1])).normalized()
+        anneaux, Nv = [], None
+        for j, c in enumerate(pts):
+            T = (pts[min(j + 1, len(pts) - 1)] - pts[max(j - 1, 0)]).normalized()
+            ref = haut if Nv is None else Nv
+            Nv = ref - T * ref.dot(T)
+            if Nv.length < 1e-6:
+                Nv = Vector((1, 0, 0)) - T * T.x
+            Nv.normalize()
+            Bv = T.cross(Nv)
+            r = ray[j]
+            if r < 1e-6:
+                anneaux.append([bm.verts.new(c)])
+            else:
+                anneaux.append([bm.verts.new(c + r * (math.cos(a) * Bv + apl * math.sin(a) * Nv))
+                                for a in (2 * math.pi * k / nseg for k in range(nseg))])
+        for A, B in zip(anneaux, anneaux[1:]):
+            if len(A) == 1 and len(B) == 1:
+                continue
+            for k in range(nseg):
+                q = [A[k % len(A)], A[(k + 1) % len(A)], B[(k + 1) % len(B)], B[k % len(B)]]
+                q = [v for i_, v in enumerate(q) if v not in q[:i_]]
+                if len(q) >= 3:
+                    bm.faces.new(q)
+        for an in (anneaux[0], anneaux[-1]):
+            if len(an) > 2:
+                bm.faces.new(an)
     elif f == "metaboules":
         mb = bpy.data.metaballs.new(o["nom"] + "_mb")
         mb.resolution = mb.render_resolution = o.get("resolution", 0.02)
@@ -218,6 +269,8 @@ for o in S["objets"]:
     if o.get("materiau"):
         me.materials.append(MATS[o["materiau"]])
     lisse = o.get("lisse", True)
+    if lisse is True and o["forme"] == "meche":
+        lisse = 89.0  # section aplatie : ses bords dépassent 30° et seraient marqués comme des arêtes
     if lisse is not False and f"{o['forme']}" != "plan":
         me.shade_smooth()
         me.set_sharp_from_angle(angle=math.radians(30.0 if lisse is True else lisse))
@@ -233,6 +286,62 @@ for o in S["objets"]:
 for o in S["objets"]:
     if o.get("parent"):
         OBJ[o["nom"]].parent = OBJ[o["parent"]]
+
+
+# ---------- zones de couleur ----------
+# Taches de pelage, joues, marques : la couleur est peinte dans la matière (copie propre à l'objet) selon la
+# distance à un ellipsoïde placé dans la scène, sans géométrie ajoutée. « bruit » déchire le bord.
+def prise(n, ident, sortie=False):
+    return next(x for x in (n.outputs if sortie else n.inputs) if x.identifier == ident)
+
+
+for o in S["objets"]:
+    if not o.get("zones"):
+        continue
+    ob = OBJ[o["nom"]]
+    m = ob.data.materials[0].copy()
+    m.name = f"{ob.data.materials[0].name}_{o['nom']}"
+    ob.data.materials[0] = m
+    nt, ln = m.node_tree.nodes, m.node_tree.links
+    p = next(n for n in nt if n.type == "BSDF_PRINCIPLED")
+    bc = p.inputs["Base Color"]
+    if bc.links:
+        cour = bc.links[0].from_socket
+    else:
+        rgb = nt.new("ShaderNodeRGB")
+        rgb.outputs[0].default_value = bc.default_value[:]
+        cour = rgb.outputs[0]
+    geo = nt.new("ShaderNodeNewGeometry")
+    for z in o["zones"]:
+        sub = nt.new("ShaderNodeVectorMath"); sub.operation = "SUBTRACT"
+        ln.new(geo.outputs["Position"], sub.inputs[0]); sub.inputs[1].default_value = z["centre"]
+        div = nt.new("ShaderNodeVectorMath"); div.operation = "DIVIDE"
+        ln.new(sub.outputs[0], div.inputs[0]); div.inputs[1].default_value = z["taille"]
+        lon = nt.new("ShaderNodeVectorMath"); lon.operation = "LENGTH"
+        ln.new(div.outputs[0], lon.inputs[0])
+        d = lon.outputs["Value"]
+        if z["bruit"] > 0:
+            bx = nt.new("ShaderNodeTexNoise")
+            bx.inputs["Scale"].default_value = 3.0
+            bx.inputs["Detail"].default_value = 4.0
+            ln.new(div.outputs[0], bx.inputs["Vector"])
+            mad = nt.new("ShaderNodeMath"); mad.operation = "MULTIPLY_ADD"
+            ln.new(bx.outputs["Fac"], mad.inputs[0])
+            mad.inputs[1].default_value = z["bruit"]
+            ln.new(d, mad.inputs[2])
+            d = mad.outputs[0]
+        mr = nt.new("ShaderNodeMapRange")
+        mr.clamp = True
+        ln.new(d, mr.inputs["Value"])
+        mr.inputs["From Min"].default_value = 1.0 - z["douceur"] + 0.5 * z["bruit"]
+        mr.inputs["From Max"].default_value = 1.0 + 0.5 * z["bruit"]
+        mr.inputs["To Min"].default_value, mr.inputs["To Max"].default_value = 1.0, 0.0
+        mx = nt.new("ShaderNodeMix"); mx.data_type = "RGBA"
+        ln.new(mr.outputs["Result"], prise(mx, "Factor_Float"))
+        ln.new(cour, prise(mx, "A_Color"))
+        prise(mx, "B_Color").default_value = (*z["couleur"], 1.0)
+        cour = prise(mx, "Result_Color", True)
+    ln.new(cour, bc)
 
 # ---------- modificateurs ----------
 AXE = {"x": 0, "y": 1, "z": 2}

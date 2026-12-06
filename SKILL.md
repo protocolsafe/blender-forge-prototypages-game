@@ -61,6 +61,7 @@ L'unité est le mètre et Z est la hauteur. Le sol est à z = 0 : pose l'objet d
 | `profil` | `points` [[x, y]…], un contour fermé ; `profondeur` = l'extrusion en z. Pour les pièces plates découpées : planches, plaques, lames, logos |
 | `revolution` | `points` [[rayon, z]…], tournés autour de Z. Pour les vases, bouteilles, pieds tournés, roues, colonnes |
 | `tube` | `chemin` [[x, y, z]…] ; `rayon` ; `ferme` ; `anguleux`. Pour les câbles, anses, tuyaux, branches, cadres |
+| `meche` | `chemin` [[x, y, z]…] (courbe lissée qui passe par les points) ; `rayons` [début, fin] ou un rayon par point, 0 = pointe ; `aplati` de 0,05 à 1 écrase la section dans la direction `haut` [x, y, z] (par défaut [0, 0, 1]) ; `segments` autour (12). Pour les mèches de fourrure et les touffes (rayons [0,03, 0], aplati 0,4), les oreilles larges (rayons [0,09, 0,08, 0], aplati 0,3, `haut` vers l'avant), la queue en panache (rayons [0,03, 0,07, 0,08, 0]), les cornes, griffes, pétales et flammes. Une collerette, c'est 10 à 20 mèches en éventail, jamais des cônes fusionnés |
 | `metaboules` | `boules` [{position, rayon, taille?}] ; `resolution`. Pour les formes organiques douces : flammes, nuages, créatures stylisées, gouttes |
 | `maillage` | `sommets` et `faces`, quand aucune forme ne convient |
 
@@ -69,6 +70,7 @@ L'unité est le mètre et Z est la hauteur. Le sol est à z = 0 : pose l'objet d
 - `lisse` : `true` lisse à 30°, `false` donne des faces plates, et un nombre est l'angle de lissage ;
 - `decale` : déplace la géométrie par rapport à l'origine de l'objet, ce qui sert de pivot ;
 - `parent` : la position devient relative à ce parent ;
+- `zones` : des zones de couleur peintes sur la surface, sans géométrie ajoutée : taches de pelage, joues rosées, museau clair, marques d'oreilles, bout de queue, salissures. Chaque zone : `couleur` `"#rrggbb"`, `centre` [x, y, z] en coordonnées de la scène, `rayon` ou `taille` [x, y, z] (les demi-axes d'un ellipsoïde), `douceur` de 0 à 1 (bord net à fondu, 0,15 par défaut), `bruit` de 0 à 1 (bord déchiré, 0,3 à 0,6 pour une tache de pelage). Jusqu'à 24 par objet ; elles suivent l'objet après une `fusion`. Ne pose jamais une tache en volume : elle ressortirait comme une bosse ;
 - `outil: true` : objet invisible et non exporté, qui sert de forme de coupe aux booléens.
 
 **Modificateurs** (`modifs`, appliqués dans l'ordre) :
@@ -101,7 +103,7 @@ L'unité est le mètre et Z est la hauteur. Le sol est à z = 0 : pose l'objet d
 - `relief` de 0 à 1 : un grain de surface (cuir, pierre, bois, métal martelé) ;
 - `motif` (`nuages`, `voronoi`, ou `fibres` pour le bois, le cuir tanné et la fourrure peignée) et `echelle_motif` en mètres, pour la variation et le relief.
 
-La variation, le relief, le velours et la sous-surface se voient au rendu. Un export `.glb` ou `.fbx` ne garde que la couleur de base, car les textures ne sont pas cuites : dis-le à la livraison.
+La variation, le relief, le velours, la sous-surface et les `zones` se voient au rendu. Un export `.glb` ou `.fbx` ne garde que la couleur de base, car les textures ne sont pas cuites : dis-le à la livraison.
 
 **Rendu** (`rendu`) :
 - `studio` (par défaut `true`) : un fond de studio sans angle reçoit l'ombre portée, et l'éclairage tourne avec chaque vue (clé chaude, débouché froid, contre-jour). Chaque vue est cadrée au plus juste : le modèle remplit 82 % de l'image. Avec `false`, les vues sont détourées (fond transparent, `sol` pour une ombre) ;
@@ -118,7 +120,7 @@ L'éclairage studio par défaut est étalonné : la face éclairée d'une matiè
 - **Proportions avant détails.** Une silhouette juste avec peu de détails vaut mieux qu'un objet détaillé mal proportionné. Vérifie les cotes avec `cotes`, et compare la vue de face et la vue de profil à la référence.
 - **Biseaux, épaisseurs, jeux.** Un objet réel a des arêtes adoucies, des parois épaisses et des pièces séparées par un léger jeu. Un modèle sans biseau trahit tout de suite le travail généré.
 - **Matières crédibles.** Utilise trois à cinq matériaux, pas plus. Fais contraster les rugosités, et choisis les valeurs de métal franchement. Aucune matière en aplat : donne une `variation` à chacune, du `velours` aux fourrures et aux tissus, du `relief` au cuir, au bois et à la pierre.
-- **Volumes vivants d'un seul tenant.** Un personnage ou un animal se construit en masses fusionnées (`fusion`), puis se détaille par-dessus : yeux, bouche, équipement. Pour une référence dessinée, active `contour`.
+- **Volumes vivants d'un seul tenant.** Un personnage ou un animal se construit en masses fusionnées (`fusion`), puis se détaille par-dessus : yeux, bouche, équipement. Les formes effilées et courbes (oreilles, mèches, queue) sont des `meche`, laissées hors de la fusion pour garder leur pointe ; les motifs du pelage sont des `zones`. Pour une référence dessinée, active `contour`.
 - **Rendu final en Cycles.** Le rendu final se fait avec `--moteur cycles --echantillons 96` (une carte graphique suffit, environ 15 s par vue). L'aperçu sert seulement aux tours de fidélité.
 - **Budget tenu, polygones où ils se voient.** Mets des segments sur les courbes visibles et peu sur les faces plates. Ajoute `decimation` si le rapport dépasse le budget.
 - **Asset propre.** Garde une origine à la base, l'échelle réelle et un nom par objet. Ne laisse aucune face dégénérée. Avec `"imprimable": true`, aucune arête ouverte n'est tolérée.
