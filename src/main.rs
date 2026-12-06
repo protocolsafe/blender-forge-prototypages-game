@@ -37,7 +37,7 @@ const FORMES: [&str; 12] = [
     "metaboules",
     "maillage",
 ];
-const MODIFS: [&str; 12] = [
+const MODIFS: [&str; 13] = [
     "biseau",
     "subdivision",
     "miroir",
@@ -50,6 +50,7 @@ const MODIFS: [&str; 12] = [
     "remaillage",
     "deplacement",
     "soudure",
+    "fusion",
 ];
 const VUES: [&str; 7] = [
     "trois-quarts",
@@ -457,6 +458,28 @@ fn verifie_modif(c: &mut Constats, ou: &str, m: &Value, o: &Value, noms: &HashSe
         "soudure" => {
             borne(c, ou, "distance", m.get("distance"), 0.0, 1.0, false);
         }
+        "fusion" => {
+            match m["objets"].as_array() {
+                Some(ps) if !ps.is_empty() => {
+                    for p in ps {
+                        match p.as_str() {
+                            Some(n) if n == o["nom"].as_str().unwrap_or("") => {
+                                c.err(format!("{ou} : un objet ne fusionne pas avec lui-même"))
+                            }
+                            Some(n) if noms.contains(n) => {}
+                            _ => c.err(format!("{ou} : « objets » : noms d'outils de la scène")),
+                        }
+                    }
+                }
+                _ => c.err(format!("{ou} : « objets » : liste non vide des parties (outils) à fondre dans cet objet")),
+            }
+            if let Some(v) = borne(c, ou, "voxel", m.get("voxel"), 1e-5, 1e3, true) {
+                if etendue(o) / v > 400.0 {
+                    c.alerte(format!("{ou} : « voxel » {v} m très fin pour un objet de {:.3} m : calcul long et maillage lourd (ajoute une décimation)", etendue(o)));
+                }
+            }
+            entier(c, ou, "lissage", m.get("lissage"), 0, 60);
+        }
         _ => c.err(format!(
             "{ou} : type inconnu (attendu : {})",
             MODIFS.join(", ")
@@ -509,6 +532,24 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
                         json!(borne(&mut c, &ou, k, d.get(k), 0.0, 1.0, false).unwrap_or(defaut)),
                     );
                 }
+                for k in ["velours", "sous_surface", "relief"] {
+                    if let Some(v) = borne(&mut c, &ou, k, d.get(k), 0.0, 1.0, false) {
+                        m.insert(k.into(), json!(v));
+                    }
+                }
+                if let Some(v) = borne(&mut c, &ou, "variation", d.get("variation"), 0.0, 0.6, false) {
+                    m.insert("variation".into(), json!(v));
+                }
+                if let Some(v) = borne(&mut c, &ou, "echelle_motif", d.get("echelle_motif"), 1e-4, 1e3, false) {
+                    m.insert("echelle_motif".into(), json!(v));
+                }
+                match d["motif"].as_str() {
+                    None if d.get("motif").is_none() => {}
+                    Some(mo @ ("nuages" | "voronoi" | "fibres")) => {
+                        m.insert("motif".into(), json!(mo));
+                    }
+                    _ => c.err(format!("{ou} : « motif » nuages, voronoi ou fibres")),
+                }
                 if let Some(e) = d.get("emission") {
                     match e.as_str().and_then(couleur_lin) {
                         Some(e) => {
@@ -555,6 +596,7 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
     }
     let mut parents: HashMap<String, String> = HashMap::new();
     let mut outils_utilises = HashSet::new();
+    let mut fusions: Vec<(String, String)> = Vec::new();
     let mut avec_modele = false;
     for (i, o) in objets.iter().enumerate() {
         let nom = o["nom"].as_str().unwrap_or("?");
@@ -614,6 +656,12 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
                             outils_utilises.insert(t.to_string());
                         }
                     }
+                    if m["type"] == "fusion" {
+                        for t in m["objets"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                            outils_utilises.insert(t.to_string());
+                            fusions.push((ou.clone(), t.to_string()));
+                        }
+                    }
                 }
                 let sub: u64 = ms
                     .iter()
@@ -642,6 +690,11 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
             if !outils_utilises.contains(nom) {
                 c.alerte(format!("outil « {nom} » : aucun booléen ne l'utilise"));
             }
+        }
+    }
+    for (ou, t) in &fusions {
+        if objets.iter().any(|o| o["nom"] == t.as_str() && !o["outil"].as_bool().unwrap_or(false)) {
+            c.err(format!("{ou}, modif « fusion » : « {t} » doit être un outil (\"outil\": true), sinon il resterait visible en double"));
         }
     }
     for depart in parents.keys() {
@@ -693,7 +746,15 @@ fn verifie_scene(s: &Value) -> (Constats, Value) {
     let amb = r["ambiance"].as_str().unwrap_or("#5c6069");
     match (couleur_srgb(fond), couleur_lin(fond), couleur_lin(amb)) {
         (Some(fs), Some(fl), Some(al)) => {
-            n["rendu"] = json!({"fond": fl, "fond_srgb": fs, "ambiance": al, "sol": r["sol"].as_bool().unwrap_or(false)});
+            n["rendu"] = json!({"fond": fl, "fond_srgb": fs, "ambiance": al,
+                "sol": r["sol"].as_bool().unwrap_or(false),
+                "studio": r["studio"].as_bool().unwrap_or(true),
+                "contour": r["contour"].as_bool().unwrap_or(false)});
+            for k in ["sol", "studio", "contour"] {
+                if r.get(k).is_some_and(|v| !v.is_boolean()) {
+                    c.err(format!("« rendu » : « {k} » true ou false"));
+                }
+            }
         }
         _ => c.err("« rendu » : « fond » et « ambiance » en \"#rrggbb\"".into()),
     }

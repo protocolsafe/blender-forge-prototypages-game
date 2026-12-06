@@ -43,6 +43,48 @@ for nom, d in S["materiaux"].items():
             m.surface_render_method = "BLENDED"
         except Exception:
             pass
+    nt, ln = m.node_tree.nodes, m.node_tree.links
+    # Matière vivante : fourrure ou tissu (velours), peau ou cire (sous_surface), variation de teinte et relief
+    # procéduraux. Le rendu les montre ; un export .glb ne garde que la couleur de base (pas de texture cuite).
+    if d.get("velours"):
+        p.inputs["Sheen Weight"].default_value = d["velours"]
+        p.inputs["Sheen Roughness"].default_value = 0.4
+    if d.get("sous_surface"):
+        p.inputs["Subsurface Weight"].default_value = d["sous_surface"]
+        p.inputs["Subsurface Radius"].default_value = (1.0, 0.45, 0.3)
+        p.inputs["Subsurface Scale"].default_value = 0.02
+    if d.get("variation") or d.get("relief"):
+        coord = nt.new("ShaderNodeTexCoord")
+        mo = d.get("motif", "nuages")
+        if mo == "voronoi":
+            tx = nt.new("ShaderNodeTexVoronoi")
+            sortie_tx = tx.outputs["Distance"]
+        else:
+            tx = nt.new("ShaderNodeTexNoise")
+            tx.inputs["Detail"].default_value = 6.0
+            sortie_tx = tx.outputs["Fac"]
+            if mo == "fibres":  # bois, cuir tanné, fourrure peignée : bruit étiré le long de Z
+                mp = nt.new("ShaderNodeMapping")
+                mp.inputs["Scale"].default_value = (1.0, 1.0, 0.08)
+                ln.new(coord.outputs["Object"], mp.inputs["Vector"])
+                coord = mp
+        tx.inputs["Scale"].default_value = 1.0 / d.get("echelle_motif", 0.05)
+        ln.new(coord.outputs[0] if mo == "fibres" else coord.outputs["Object"], tx.inputs["Vector"])
+        if d.get("variation"):
+            hsv = nt.new("ShaderNodeHueSaturation")
+            hsv.inputs["Color"].default_value = (*d["couleur"], 1.0)
+            mr = nt.new("ShaderNodeMapRange")
+            mr.inputs["To Min"].default_value = 1.0 - d["variation"]
+            mr.inputs["To Max"].default_value = 1.0 + d["variation"]
+            ln.new(sortie_tx, mr.inputs["Value"])
+            ln.new(mr.outputs["Result"], hsv.inputs["Value"])
+            ln.new(hsv.outputs["Color"], p.inputs["Base Color"])
+        if d.get("relief"):
+            bu = nt.new("ShaderNodeBump")
+            bu.inputs["Strength"].default_value = d["relief"]
+            bu.inputs["Distance"].default_value = d.get("echelle_motif", 0.05) * 0.1
+            ln.new(sortie_tx, bu.inputs["Height"])
+            ln.new(bu.outputs["Normal"], p.inputs["Normal"])
     m.diffuse_color = (*d["couleur"], d["alpha"])
     m.roughness = d["rugosite"]
     m.metallic = d["metal"]
@@ -256,6 +298,25 @@ for o in S["objets"]:
             md = ob.modifiers.new(nm, "DISPLACE")
             md.texture = tx
             md.strength = m["force"]
+        elif t == "fusion":
+            # Volume d'un seul tenant : union des parties (outils), remaillage en voxels, puis lissage qui arrondit
+            # les jonctions comme un congé de sculpteur. Tout reste en modificateurs, retouchables dans le .blend.
+            for k, part in enumerate(m["objets"]):
+                md = ob.modifiers.new(f"{nm}_{k:02d}_union", "BOOLEAN")
+                md.operation = "UNION"
+                md.object = OBJ[part]
+                try:
+                    md.solver = "MANIFOLD"
+                except Exception:
+                    md.solver = "EXACT"
+            md = ob.modifiers.new(nm + "_voxels", "REMESH")
+            md.mode = "VOXEL"
+            md.voxel_size = m["voxel"]
+            md.use_smooth_shade = True
+            if m.get("lissage", 8):
+                md = ob.modifiers.new(nm + "_lissage", "SMOOTH")
+                md.factor = 0.8
+                md.iterations = m.get("lissage", 8)
         elif t == "soudure":
             md = ob.modifiers.new(nm, "WELD")
             md.merge_threshold = m.get("distance", 0.0001)
@@ -268,6 +329,7 @@ dg = bpy.context.evaluated_depsgraph_get()
 lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
 rapport = {"blender": bpy.app.version_string, "objets": [], "fichiers": [], "vues": []}
 total = 0
+PTS = []  # sommets du modèle (échantillon), pour cadrer chaque vue au plus juste
 for ob in MODELE:
     oe = ob.evaluated_get(dg)
     me = oe.to_mesh()
@@ -280,6 +342,7 @@ for ob in MODELE:
         mw = np.array(oe.matrix_world)
         w = co @ mw[:3, :3].T + mw[:3, 3]
         lo, hi = np.minimum(lo, w.min(0)), np.maximum(hi, w.max(0))
+        PTS.append(w[:: max(1, len(w) // 4000)])
     bm = bmesh.new()
     bm.from_mesh(me)
     ouverts = sum(1 for e in bm.edges if len(e.link_faces) != 2)
@@ -325,6 +388,7 @@ def vise(ob, cible):
 centre = (lo + hi) / 2 if total else np.zeros(3)
 R = max(float(np.linalg.norm(hi - lo)) / 2, 1e-3) if total else 1.0
 ST = S["rendu"]
+STUDIO = ST.get("studio", True) and total
 monde = bpy.data.worlds.new("monde")
 sc.world = monde
 monde.color = (0.05, 0.05, 0.055)
@@ -332,13 +396,21 @@ if monde.node_tree is None:
     monde.use_nodes = True
 fond = next(n for n in monde.node_tree.nodes if n.type == "BACKGROUND")
 fond.inputs["Color"].default_value = (*ST["ambiance"], 1.0)
-fond.inputs["Strength"].default_value = 1.0
+fond.inputs["Strength"].default_value = 0.6 if STUDIO else 1.0
+
+# Gréement : lumières et fond tournent avec la caméra, pour que chaque vue soit éclairée comme une photo produit
+# (clé chaude à gauche, débouché froid à droite, contre-jour qui détache la silhouette du fond).
+grement = bpy.data.objects.new("grement", None)
+col_studio.objects.link(grement)
+grement.location = (centre[0], centre[1], lo[2] if total else 0.0)
+bpy.context.view_layer.update()  # matrix_world du gréement à jour avant d'y attacher les lumières
 
 TYPES = {"soleil": "SUN", "point": "POINT", "zone": "AREA", "spot": "SPOT"}
+TEINTES = [(1.0, 0.93, 0.84), (0.82, 0.89, 1.0), (1.0, 0.97, 0.94)]
 lumieres = S.get("lumieres") or [
-    {"type": "zone", "azimut": -40, "elevation": 45, "part": 1.0},
-    {"type": "zone", "azimut": 55, "elevation": 20, "part": 0.35},
-    {"type": "zone", "azimut": 165, "elevation": 50, "part": 0.7},
+    {"type": "zone", "azimut": -40, "elevation": 40, "part": 1.0},
+    {"type": "zone", "azimut": 60, "elevation": 15, "part": 0.3},
+    {"type": "zone", "azimut": 160, "elevation": 45, "part": 1.1},
 ]
 for i, l in enumerate(lumieres):
     li = bpy.data.lights.new(f"lumiere_{i}", TYPES[l["type"]])
@@ -349,8 +421,12 @@ for i, l in enumerate(lumieres):
         az, el = math.radians(l["azimut"]), math.radians(l["elevation"])
         lo_.location = Vector(centre) + d * Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
         li.energy = 80.0 * d * d * l["part"]
-        li.size = 1.2 * R
+        li.size = (1.6 if i == 0 else 1.2) * R
+        li.color = TEINTES[i % 3]
         vise(lo_, centre)
+        # attaché au gréement sans bouger : la matrice inverse annule la position du parent
+        lo_.parent = grement
+        lo_.matrix_parent_inverse = grement.matrix_world.inverted()
     else:
         lo_.location = l.get("position", [0, 0, 0])
         li.energy = l["puissance"]
@@ -364,9 +440,39 @@ for i, l in enumerate(lumieres):
             if l["type"] == "zone":
                 li.size = l["taille"]
 
-if ST.get("sol") and total:
-    # Cycles : sol capteur d'ombre, invisible sauf l'ombre. EEVEE et aperçu : disque de présentation sous le modèle
-    # (un sol infini y sortirait assombri au loin).
+
+def materiau_fond(nom):
+    m = bpy.data.materials.new(nom)
+    if m.node_tree is None:
+        m.use_nodes = True
+    p = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    p.inputs["Base Color"].default_value = (*ST["fond"], 1.0)
+    p.inputs["Roughness"].default_value = 0.85
+    m.diffuse_color = (*ST["fond"], 1.0)
+    return m
+
+
+cyclo = None
+if STUDIO:
+    # Fond de studio sans angle (cyclo) : sol, courbe et mur d'un seul tenant derrière le modèle.
+    # Il reçoit l'ombre portée et renvoie la lumière ; plus de vide noir ni de disque posé dans le néant.
+    L, B, Rc, H, n = 14 * R, 1.5 * R, 4 * R, 14 * R, 24
+    prof = [(-L, 0.0)] + [(B + Rc * math.sin(math.pi / 2 * k / n), Rc * (1 - math.cos(math.pi / 2 * k / n)))
+                          for k in range(n + 1)] + [(B + Rc, H)]
+    bm = bmesh.new()
+    rangs = [[bm.verts.new((x, y, z)) for (y, z) in prof] for x in (-L, L)]
+    for k in range(len(prof) - 1):
+        bm.faces.new((rangs[0][k], rangs[1][k], rangs[1][k + 1], rangs[0][k + 1]))
+    me = bpy.data.meshes.new("cyclo")
+    bm.to_mesh(me)
+    bm.free()
+    me.shade_smooth()
+    me.materials.append(materiau_fond("cyclo"))
+    cyclo = bpy.data.objects.new("cyclo", me)
+    cyclo.parent = grement
+    col_studio.objects.link(cyclo)
+elif ST.get("sol") and total:
+    # Rendu détouré : Cycles pose un sol capteur d'ombre, EEVEE et aperçu un disque de présentation.
     bm = bmesh.new()
     if F["moteur"] == "cycles":
         bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=R * 40)
@@ -377,31 +483,53 @@ if ST.get("sol") and total:
     bm.free()
     sol = bpy.data.objects.new("sol", me)
     sol.location = (centre[0], centre[1], lo[2])
-    m = bpy.data.materials.new("sol")
-    if m.node_tree is None:
-        m.use_nodes = True
-    p = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
-    p.inputs["Base Color"].default_value = (*ST["fond"], 1.0)
-    p.inputs["Roughness"].default_value = 0.9
-    me.materials.append(m)
+    me.materials.append(materiau_fond("sol"))
     col_studio.objects.link(sol)
     if F["moteur"] == "cycles":
         sol.is_shadow_catcher = True
 
 cam_d = bpy.data.cameras.new("camera")
-cam_d.lens = 50
+cam_d.lens = 70  # focale de portrait : peu de déformation, le modèle garde ses proportions
+cam_d.sensor_fit = "HORIZONTAL"
 cam = bpy.data.objects.new("camera", cam_d)
 col_studio.objects.link(cam)
 sc.camera = cam
-fov = min(cam_d.angle_x, cam_d.angle_y)
-dist = R / math.sin(fov / 2) * 1.08
-cam_d.clip_start = max(dist - 3 * R, dist / 1000, 1e-4)
-cam_d.clip_end = dist + 20 * R
+fov = cam_d.angle_x  # image carrée, capteur calé sur la largeur (angle_y suivrait le capteur 24 mm, faux ici)
+cam_d.clip_start = max(R / 1000, 1e-4)
+cam_d.clip_end = 200 * R
+PTS = np.concatenate(PTS) if PTS else np.zeros((1, 3))
+CADRE = 0.82  # le modèle occupe 82 % du côté de l'image
+
+
+def cadre(az, el):
+    """Place la caméra pour que le modèle remplisse le cadre, centré par décentrement optique."""
+    dirn = np.array([math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)])
+    vise_vers = Vector(centre)
+    cam.location = vise_vers + Vector(dirn) * 3 * R
+    vise(cam, vise_vers)
+    rot = np.array(cam.rotation_euler.to_matrix())
+    droite, haut = rot[:, 0], rot[:, 1]
+    rel = PTS - centre
+    x, y, z = rel @ droite, rel @ haut, rel @ dirn
+    t = math.tan(fov / 2)
+    d = float(np.max(z + np.maximum(np.abs(x), np.abs(y)) / (t * CADRE)))
+    for _ in range(6):
+        p = d - z
+        u, v = x / (p * t), y / (p * t)
+        eu, ev = (u.max() - u.min()) / 2, (v.max() - v.min()) / 2
+        d = float(np.max(z + (d - z) * max(eu, ev) / CADRE)) if max(eu, ev) > 0 else d
+    p = d - z
+    u, v = x / (p * t), y / (p * t)
+    cam.location = vise_vers + Vector(dirn) * d
+    # décentrement en fraction de la largeur d'image : u = 1 au bord, soit une demi-largeur
+    cam_d.shift_x = float(u.max() + u.min()) / 4
+    cam_d.shift_y = float(v.max() + v.min()) / 4
+
 
 r = sc.render
 r.resolution_x = r.resolution_y = F["taille"]
 r.resolution_percentage = 100
-r.film_transparent = True
+r.film_transparent = not STUDIO
 r.image_settings.file_format = "PNG"
 r.image_settings.color_mode = "RGBA"
 moteur = F["moteur"]
@@ -410,6 +538,7 @@ if moteur == "apercu":
     sc.display.shading.light = "STUDIO"
     sc.display.shading.color_type = "MATERIAL"
     sc.display.shading.show_cavity = True
+    sc.display.shading.show_shadows = True
 elif moteur == "cycles":
     r.engine = "CYCLES"
     sc.cycles.samples = F["echantillons"]
@@ -431,19 +560,48 @@ elif moteur == "cycles":
         pass
 else:
     r.engine = "BLENDER_EEVEE"
-    try:
-        sc.eevee.taa_render_samples = F["echantillons"]
-    except Exception:
-        pass
+    ee = sc.eevee
+    for k, v in (("taa_render_samples", F["echantillons"]), ("use_raytracing", True), ("use_shadows", True),
+                 ("use_fast_gi", True), ("shadow_ray_count", 3), ("shadow_step_count", 12)):
+        try:
+            setattr(ee, k, v)
+        except Exception:
+            pass
+if moteur != "apercu":
+    # AgX à contraste moyen-fort : des couleurs franches sans blancs brûlés (le « Standard » délave tout)
+    sc.view_settings.view_transform = "AgX"
+    for look in ("AgX - Medium High Contrast", "Medium High Contrast"):
+        try:
+            sc.view_settings.look = look
+            break
+        except Exception:
+            continue
+if ST.get("contour"):
+    # Trait de contour du modèle seul (Freestyle), pour un style dessiné ou cel-shading
+    r.use_freestyle = True
+    r.line_thickness_mode = "ABSOLUTE"
+    r.line_thickness = max(F["taille"] / 700, 1.0)
+    fs = bpy.context.view_layer.freestyle_settings
+    ls = fs.linesets[0] if fs.linesets else fs.linesets.new("contour")
+    ls.select_by_collection = True
+    ls.select_by_visibility = ls.select_by_edge_types = True
+    ls.select_silhouette = ls.select_border = ls.select_external_contour = True
+    ls.select_crease = False  # les plis intérieurs (oreilles, lames) barraient le dessin
+    ls.collection = col_modele
+    if ls.linestyle is None:
+        ls.linestyle = bpy.data.linestyles.new("contour")
+    ls.linestyle.color = (0.04, 0.03, 0.03)
 rapport["moteur"] = r.engine
 
-VUES = {"trois-quarts": (35, 20), "face": (0, 4), "profil": (90, 4), "dessus": (0, 89.5), "arriere": (180, 4),
-        "trois-quarts-arriere": (215, 20), "dessous": (0, -89.5)}
+VUES = {"trois-quarts": (35, 15), "face": (0, 4), "profil": (90, 4), "dessus": (0, 89.5), "arriere": (180, 4),
+        "trois-quarts-arriere": (215, 15), "dessous": (0, -89.5)}
 if total and F["vues"]:
     for v in F["vues"]:
         az, el = (math.radians(x) for x in VUES[v])
-        cam.location = Vector(centre) + dist * Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
-        vise(cam, centre)
+        grement.rotation_euler = (0.0, 0.0, az)
+        if cyclo is not None:
+            cyclo.hide_render = el < 0  # vue de dessous : le fond la masquerait
+        cadre(az, el)
         r.filepath = os.path.join(SORTIE, f"{BASE}-{v}.png")
         bpy.ops.render.render(write_still=True)
         rapport["vues"].append(r.filepath)

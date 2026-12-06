@@ -24,6 +24,7 @@ Dès qu'il faut un modèle 3D réel, et pas une image : un asset de jeu, un obje
    - Relève la silhouette, puis les proportions en rapports (hauteur ÷ largeur, la place de chaque partie), les matières et les couleurs.
    - Repère l'angle de vue. Ce qui est caché se déduit : symétrie, usage de l'objet.
    - Décompose l'objet en volumes simples : chaque volume deviendra un objet de la scène.
+   - Pour un être vivant (personnage, animal, créature), repère les masses d'un seul tenant : crâne avec oreilles et touffes, torse avec bassin, bras avec main. Chacune se construit en `fusion` (voir les modificateurs), jamais en sphères et cônes simplement posés les uns sur les autres : des formes collées trahissent tout de suite le travail généré.
 3. **Scène.** Écris `scene.json` (format ci-dessous), puis lance `forge verifie scene.json`. Corrige jusqu'à « scène conforme ».
 4. **Premier jet rapide.** Lance `forge construit scene.json --sortie <d> --moteur apercu --taille 512`, avec `--reference image.png` si tu as une image. Ouvre la planche (`<d>/<nom>-planche.png`) avec Read : la référence est la première case, puis viennent les vues trois-quarts, face, profil et dessus.
 5. **Boucle de fidélité.** Compare la planche à la référence ou au brief, dans cet ordre : silhouette, proportions, détails, puis matières. Corrige la scène et reconstruis. Compte souvent 3 à 6 tours ; ne t'arrête pas au premier rendu « à peu près ».
@@ -86,20 +87,37 @@ L'unité est le mètre et Z est la hauteur. Le sol est à z = 0 : pose l'objet d
 | `decimation` | `ratio` : pour tenir le budget de triangles |
 | `remaillage` | `taille` du voxel : soude tout en un seul maillage fermé, utile pour l'impression |
 | `soudure` | `distance` |
+| `fusion` | `objets` : les parties (des outils, `"outil": true`) fondues dans cet objet ; `voxel` : la finesse, environ l'étendue de l'objet divisée par 100 ; `lissage` : de 0 à 60 passes (8 par défaut), qui arrondissent les jonctions comme un congé de sculpteur. Pour tout volume organique : tête et oreilles, corps et membres, racines, pâte. Suis-la d'une `decimation` (0,2 à 0,3) pour tenir le budget |
 
 **Matériaux PBR** :
 - `couleur` ;
 - `rugosite` : métal poli 0,1 à 0,3, plastique 0,4, bois 0,6, pierre ou tissu 0,8 à 0,95 ;
 - `metal` : 0 ou 1, rarement entre les deux ;
 - `transmission` à 1 avec un `alpha` bas pour le verre ;
-- `emission` et `force_emission` pour une lampe ou une flamme.
+- `emission` et `force_emission` pour une lampe ou une flamme ;
+- `velours` de 0 à 1 : le reflet doux d'une fourrure, d'un tissu ou d'un feutre ;
+- `sous_surface` de 0 à 1 : la lumière qui traverse la peau, la cire ou une feuille (0,1 à 0,3) ;
+- `variation` de 0 à 0,6 : la teinte qui varie à la surface, pour qu'aucune matière ne soit un aplat (0,05 à 0,2) ;
+- `relief` de 0 à 1 : un grain de surface (cuir, pierre, bois, métal martelé) ;
+- `motif` (`nuages`, `voronoi`, ou `fibres` pour le bois, le cuir tanné et la fourrure peignée) et `echelle_motif` en mètres, pour la variation et le relief.
+
+La variation, le relief, le velours et la sous-surface se voient au rendu. Un export `.glb` ou `.fbx` ne garde que la couleur de base, car les textures ne sont pas cuites : dis-le à la livraison.
+
+**Rendu** (`rendu`) :
+- `studio` (par défaut `true`) : un fond de studio sans angle reçoit l'ombre portée, et l'éclairage tourne avec chaque vue (clé chaude, débouché froid, contre-jour). Chaque vue est cadrée au plus juste : le modèle remplit 82 % de l'image. Avec `false`, les vues sont détourées (fond transparent, `sol` pour une ombre) ;
+- `fond` et `ambiance` en `"#rrggbb"` : une teinte claire et chaude (`"#e9dcc8"`) sert à peu près tout ;
+- `contour` : `true` dessine le trait de silhouette du modèle, pour un style illustré ou cel-shading proche d'une référence dessinée.
+
+Le rendu passe par AgX à contraste moyen-fort, qui donne des couleurs franches sans blancs brûlés.
 
 **Lumières** : sans `lumieres`, un éclairage studio à trois points est calé sur la taille du modèle. Sinon, chaque lumière se décrit ainsi : `{type: soleil|point|zone|spot, puissance (W), position, cible ou rotation, couleur, taille}`.
 
 ## Exigence de niveau pro
 - **Proportions avant détails.** Une silhouette juste avec peu de détails vaut mieux qu'un objet détaillé mal proportionné. Vérifie les cotes avec `cotes`, et compare la vue de face et la vue de profil à la référence.
 - **Biseaux, épaisseurs, jeux.** Un objet réel a des arêtes adoucies, des parois épaisses et des pièces séparées par un léger jeu. Un modèle sans biseau trahit tout de suite le travail généré.
-- **Matières crédibles.** Utilise trois à cinq matériaux, pas plus. Fais contraster les rugosités, et choisis les valeurs de métal franchement.
+- **Matières crédibles.** Utilise trois à cinq matériaux, pas plus. Fais contraster les rugosités, et choisis les valeurs de métal franchement. Aucune matière en aplat : donne une `variation` à chacune, du `velours` aux fourrures et aux tissus, du `relief` au cuir, au bois et à la pierre.
+- **Volumes vivants d'un seul tenant.** Un personnage ou un animal se construit en masses fusionnées (`fusion`), puis se détaille par-dessus : yeux, bouche, équipement. Pour une référence dessinée, active `contour`.
+- **Rendu final en Cycles.** Le rendu final se fait avec `--moteur cycles --echantillons 96` (une carte graphique suffit, environ 15 s par vue). L'aperçu sert seulement aux tours de fidélité.
 - **Budget tenu, polygones où ils se voient.** Mets des segments sur les courbes visibles et peu sur les faces plates. Ajoute `decimation` si le rapport dépasse le budget.
 - **Asset propre.** Garde une origine à la base, l'échelle réelle et un nom par objet. Ne laisse aucune face dégénérée. Avec `"imprimable": true`, aucune arête ouverte n'est tolérée.
 
