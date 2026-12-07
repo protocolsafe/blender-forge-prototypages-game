@@ -1,0 +1,16 @@
+{
+  "nom": "bride",
+  "densite": 7.85,
+  "cotes": [120, 120, 40],
+  "materiau": {"couleur": "#7d8c99", "rugosite": 0.4, "metal": 0},
+  "corps": {"difference": [
+    {"union": [
+      {"forme": "cylindre", "diametre": 120, "hauteur": 12},
+      {"forme": "cylindre", "diametre": 60, "hauteur": 29, "position": [0, 0, 11]}
+    ]},
+    {"forme": "cylindre", "diametre": 36, "hauteur": 50, "position": [0, 0, -5]},
+    {"forme": "cylindre", "diametre": 11, "hauteur": 20, "position": [45, 0, -4],
+     "repete": {"nombre": 6, "angle": 360}},
+    {"forme": "boite", "taille": [10, 4, 50], "position": [19, 0, -5]}
+  ]}
+}

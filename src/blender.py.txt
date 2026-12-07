@@ -121,10 +121,13 @@ def depuis_objet(src):
 
 
 def importe_glb(o):
-    """Modèle .glb ou .gltf (Meshy, autre outil) : maillages fusionnés en un seul, matières gardées,
+    """Modèle .glb, .gltf (Meshy, autre outil) ou .stl (forge cao) : maillages fusionnés en un seul, matières gardées,
     mis à la hauteur demandée, centré en x et y, posé au sol (z = 0)."""
     avant = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=o["fichier"])
+    if o["fichier"].lower().endswith(".stl"):  # pièce du mode CAO (forge cao), en millimètres
+        bpy.ops.wm.stl_import(filepath=o["fichier"])
+    else:
+        bpy.ops.import_scene.gltf(filepath=o["fichier"])
     neufs = [x for x in bpy.data.objects if x not in avant]
     # sauf les formes d'affichage des os qu'ajoute l'importeur pour un modèle déjà rigué (« Icosphere »)
     formes_os = {pb.custom_shape for x in neufs if x.type == "ARMATURE" for pb in x.pose.bones}

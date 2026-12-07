@@ -13,6 +13,10 @@ path = "src/main.rs"
 base64 = "0.22"
 serde_json = { version = "1", features = ["preserve_order"] }
 ureq = "3.4"
+truck-meshalgo = "0.4"
+truck-modeling = "0.6"
+truck-shapeops = "0.4"
+truck-stepio = "0.3"
 
 [profile.release]
 strip = true

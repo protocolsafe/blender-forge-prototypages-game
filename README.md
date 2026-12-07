@@ -1,6 +1,6 @@
 # blender-forge-prototypages-game
 
-Prototypes de jeu 3D dans Blender : modèle, squelette et animations de test. / 3D game prototypes in Blender: model, skeleton and test animations.
+Prototypes de jeu 3D dans Blender (modèle, squelette, animations de test) et pièces en CAO par le code. / 3D game prototypes in Blender (model, skeleton, test animations) and CAD parts written as code.
 
 **[Français](#français) · [English](#english)** — par / by [Protocol Safe](https://www.protocol-safe.fr), licence MIT.
 
@@ -52,6 +52,21 @@ Le `.glb` sort avec les animations « respiration » et « marche ». Le rapport
 
 **Un personnage quasi final** à partir d'une image : `forge meshy` (voir plus bas) produit un modèle texturé, que la forge importe et que l'on rigue de la même façon.
 
+### Pièces en CAO, écrites comme du code
+
+`forge cao` construit une pièce mécanique décrite en millimètres : boîtes, cylindres, cônes, sphères, tores, esquisses extrudées (segments et arcs), profils de révolution, unions, différences, intersections et répétitions en ligne ou en couronne. Un noyau B-rep en Rust ([truck](https://github.com/ricosjp/truck)) calcule le solide exact. La forge écrit un `.step` (ouvrable dans FreeCAD, Fusion, SolidWorks…, et pour l'usinage), un `.stl` pour l'impression 3D, un rapport de cotes, volume et masse, puis la planche.
+
+![Bride à six perçages et rainure de clavette, construite par forge cao](exemples/cao/bride-planche.jpg)
+
+![Arbre étagé avec méplat, construit par forge cao](exemples/cao/arbre-planche.jpg)
+
+Les deux pièces viennent de [`exemples/cao/bride.json`](exemples/cao/bride.json) et [`exemples/cao/arbre.json`](exemples/cao/arbre.json) :
+
+```bash
+forge cao exemples/cao/bride.json --sortie /tmp/bride
+# bride : 120.00 × 120.00 × 40.00 mm, volume 166.3 cm³, masse 1305.6 g, 33 faces B-rep, 53256 triangles
+```
+
 ### Ce qu'elle fait
 
 1. **Brief** : usage (jeu, rendu, impression 3D), style, cotes réelles, budget de triangles.
@@ -61,7 +76,8 @@ Le `.glb` sort avec les animations « respiration » et « marche ». Le rapport
 5. **Squelette de prototype** (`"squelette": "humanoide"` ou `"quadrupede"`, ou des os donnés à la main) : les os se placent d'après le modèle, chaque pièce suit son os (ou se pèse toute seule si le maillage est d'un seul tenant), une vue `pose-test` montre le modèle plié, et le `.glb` reçoit les animations « respiration » et « marche ».
 6. **Boucle de fidélité et contrôle** : l'agent compare la planche à la référence et corrige ; la forge contrôle budget, cotes, faces dégénérées et arêtes ouvertes.
 
-Deux modes :
+Trois modes :
+- **CAO** (`forge cao`) : une pièce aux cotes exactes, exportée en STEP et STL, en local ;
 - **prototype** (`forge construit`) : tout se construit en local, sans service extérieur ;
 - **quasi final** (`forge meshy`) : l'API [Meshy](https://www.meshy.ai) (payante) tire d'une image un modèle texturé ; la forge l'importe, le met à l'échelle, le rend à côté de la référence et le contrôle, puis l'agent le retouche dans la scène.
 
@@ -97,7 +113,7 @@ Codes de sortie : 0 conforme, 1 défaut trouvé, 2 scène refusée ou échec de 
 
 ### Limites
 
-Objets manufacturés, mobilier, architecture et accessoires de jeu sont bien reproduits. Un visage, un animal réaliste ou un tissu drapé restent une approximation, que l'agent annonce avant de commencer. Le squelette est un squelette de prototype : pièces rigides ou poids automatiques simples, deux modèles (humanoïde, quadrupède), sans contrôleurs ni IK.
+Objets manufacturés, mobilier, architecture et accessoires de jeu sont bien reproduits. Un visage, un animal réaliste ou un tissu drapé restent une approximation, que l'agent annonce avant de commencer. Le squelette est un squelette de prototype : pièces rigides ou poids automatiques simples, deux modèles (humanoïde, quadrupède), sans contrôleurs ni IK. Le mode CAO n'est pas un logiciel de CAO paramétrique complet : pas de congés ni de chanfreins natifs (on les dessine dans l'esquisse), pas d'assemblages ni de mise en plan, et deux faces d'une opération ne doivent jamais être confondues (l'outil dépasse d'au moins 0,1 mm).
 
 ### Garde-fous
 
@@ -155,6 +171,21 @@ The `.glb` comes out with "respiration" (breathing) and "marche" (walk) animatio
 
 **A near-final character** from an image: `forge meshy` (below) produces a textured model that the forge imports and that is rigged the same way.
 
+### CAD parts, written as code
+
+`forge cao` builds a mechanical part described in millimetres: boxes, cylinders, cones, spheres, tori, extruded sketches (lines and arcs), lathe profiles, unions, differences, intersections, and linear or circular patterns. A Rust B-rep kernel ([truck](https://github.com/ricosjp/truck)) computes the exact solid. The forge writes a `.step` file (opens in FreeCAD, Fusion, SolidWorks…, and for machining), a `.stl` for 3D printing, a report with dimensions, volume and mass, then the contact sheet.
+
+![Flange with six holes and a keyway, built by forge cao](exemples/cao/bride-planche.jpg)
+
+![Stepped shaft with a flat, built by forge cao](exemples/cao/arbre-planche.jpg)
+
+Both parts come from [`exemples/cao/bride.json`](exemples/cao/bride.json) and [`exemples/cao/arbre.json`](exemples/cao/arbre.json):
+
+```bash
+forge cao exemples/cao/bride.json --sortie /tmp/bride
+# bride : 120.00 × 120.00 × 40.00 mm, volume 166.3 cm³, masse 1305.6 g, 33 faces B-rep, 53256 triangles
+```
+
 ### What it does
 
 1. **Brief**: use (game, render, 3D print), style, real dimensions, triangle budget.
@@ -164,7 +195,8 @@ The `.glb` comes out with "respiration" (breathing) and "marche" (walk) animatio
 5. **Prototype skeleton** (`"squelette": "humanoide"` or `"quadrupede"`, or hand-placed bones): bones are placed from the model, each part follows its bone (or gets automatic weights if the mesh is one piece), a `pose-test` view shows the model bent, and the `.glb` gets "respiration" and "marche" animations.
 6. **Fidelity loop and checks**: the agent compares the sheet with the reference and fixes the scene; the forge checks budget, dimensions, degenerate faces and open edges.
 
-Two modes:
+Three modes:
+- **CAD** (`forge cao`): a part with exact dimensions, exported as STEP and STL, locally;
 - **prototype** (`forge construit`): everything is built locally, no external service;
 - **near-final** (`forge meshy`): the paid [Meshy](https://www.meshy.ai) API turns an image into a textured model; the forge imports it, scales it, renders it next to the reference and checks it, then the agent retouches it in the scene.
 
@@ -200,7 +232,7 @@ Exit codes: 0 compliant, 1 defect found, 2 scene rejected or Blender failure. Th
 
 ### Limits
 
-Manufactured objects, furniture, architecture and game props come out well. A face, a realistic animal or draped cloth stay an approximation, which the agent says before starting. The skeleton is a prototype skeleton: rigid parts or simple automatic weights, two templates (humanoid, quadruped), no controllers or IK.
+Manufactured objects, furniture, architecture and game props come out well. A face, a realistic animal or draped cloth stay an approximation, which the agent says before starting. The skeleton is a prototype skeleton: rigid parts or simple automatic weights, two templates (humanoid, quadruped), no controllers or IK. CAD mode is not a full parametric CAD package: no native fillets or chamfers (draw them in the sketch), no assemblies or drawings, and two faces of an operation must never coincide (the tool sticks out by at least 0.1 mm).
 
 ### Safeguards
 

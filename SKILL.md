@@ -1,6 +1,6 @@
 ---
 name: blender-forge-prototypages-game
-description: Prototyper un asset de jeu 3D dans Blender à partir d'une description ou d'une image de référence (personnage, créature, accessoire, mobilier, décor, pièce technique). La scène est décrite dans un JSON de formes, modificateurs et matériaux PBR ; l'outil Rust forge la vérifie, construit le modèle avec Blender sans fenêtre, lui pose au besoin un squelette avec une pose et deux animations de test, l'exporte (.blend, .glb, .stl, .obj, .fbx), le rend sous plusieurs angles et contrôle triangles, cotes et maillage. Mode quasi final par l'API Meshy (image vers modèle texturé), sur clé et accord de l'utilisateur.
+description: Prototyper un asset de jeu 3D dans Blender à partir d'une description ou d'une image de référence (personnage, créature, accessoire, mobilier, décor, pièce technique). La scène est décrite dans un JSON de formes, modificateurs et matériaux PBR ; l'outil Rust forge la vérifie, construit le modèle avec Blender sans fenêtre, lui pose au besoin un squelette avec une pose et deux animations de test, l'exporte (.blend, .glb, .stl, .obj, .fbx), le rend sous plusieurs angles et contrôle triangles, cotes et maillage. Mode CAO pour les pièces mécaniques décrites par du code, aux cotes exactes en mm, exportées en STEP et STL. Mode quasi final par l'API Meshy (image vers modèle texturé), sur clé et accord de l'utilisateur.
 ---
 
 # Forge 3D de prototypage de jeu
@@ -10,7 +10,8 @@ Dès qu'il faut un modèle 3D réel, et pas une image : un asset de jeu, un obje
 
 `forge` : `cargo run -q --release --manifest-path "${CLAUDE_SKILL_DIR}/Cargo.toml" --` (outil Rust, compilé au premier appel). Il faut Blender 4.2 ou plus, dans le PATH ou dans `FORGE_BLENDER`. Travaille dans un dossier temporaire, puis livre dans le dossier indiqué par l'utilisateur, par défaut `modeles/<sujet>/`.
 
-## Deux modes
+## Trois modes
+- **CAO** (`forge cao`, gratuit, local) : pour une pièce mécanique, un support, un boîtier, une pièce à usiner ou à imprimer. La pièce s'écrit en millimètres, comme un arbre de construction ; un noyau B-rep en Rust (truck) la calcule exactement et la forge en sort un `.step` pour les logiciels de CAO et la fabrication, un `.stl` pour l'impression, ses cotes, son volume et sa masse, puis la planche. Voir « Mode CAO ».
 - **Prototype** (`forge construit`, gratuit, local) : la scène se décrit en formes, comme ci-dessous. C'est le mode par défaut, et le mode final des objets durs et des décors.
 - **Quasi final** (`forge meshy`, payant) : pour un personnage ou une créature, l'API Meshy fait 90 % du travail. Elle tire de l'image un modèle texturé (PBR) ; la forge l'importe, le met à la hauteur réelle, le pose au sol, le rend à côté de la référence et contrôle son budget. Tu fais les 10 % restants dans la scène écrite à côté (`<nom>-scene.json`, forme `importe`) : `decimation` au budget, `sculpte` pour corriger une masse, nouveaux objets pour l'équipement, puis `forge construit` sur cette scène.
 
@@ -90,7 +91,7 @@ L'unité est le mètre et Z est la hauteur. Le sol est à z = 0 : pose l'objet d
 | `meche` | `chemin` [[x, y, z]…] (courbe lissée qui passe par les points) ; `rayons` [début, fin] ou un rayon par point, 0 = pointe ; `aplati` de 0,05 à 1 écrase la section dans la direction `haut` [x, y, z] (par défaut [0, 0, 1]) ; `segments` autour (12). Pour les mèches de fourrure et les touffes (rayons [0,03, 0], aplati 0,4), les oreilles larges (rayons [0,09, 0,08, 0], aplati 0,3, `haut` vers l'avant), la queue en panache (rayons [0,03, 0,07, 0,08, 0]), les cornes, griffes, pétales et flammes. Une collerette, c'est 10 à 20 mèches en éventail, jamais des cônes fusionnés |
 | `metaboules` | `boules` [{position, rayon, taille?}] ; `resolution`. Pour les formes organiques douces : flammes, nuages, créatures stylisées, gouttes |
 | `maillage` | `sommets` et `faces`, quand aucune forme ne convient |
-| `importe` | `fichier` (.glb ou .gltf, relatif à la scène), `hauteur` en mètres facultative : le modèle est fusionné en un objet, centré, posé au sol, ses matières gardées (sauf si `materiau` est donné) ; lissé à 60° par défaut |
+| `importe` | `fichier` (.glb, .gltf ou .stl de `forge cao`, relatif à la scène), `hauteur` en mètres facultative : le modèle est fusionné en un objet, centré, posé au sol, ses matières gardées (sauf si `materiau` est donné) ; lissé à 60° par défaut |
 
 **Commun à tous les objets** :
 - `position`, `rotation`, `materiau`, `segments` (de 3 à 256) ;
@@ -171,9 +172,33 @@ Pour voir un personnage bouger dans le moteur avant l'asset final. Le rig est vo
 - `pose_test` (vrai par défaut) : une vue `pose-test` de trois quarts sur la planche, bras levés, coude et genou pliés, tête tournée. Une pièce qui se détache, un poignet qui s'étire ou un flanc qui suit le bras se voient là.
 - Le rapport donne `squelette.attaches` : l'os suivi par chaque objet. Une attache fausse se corrige par `os` sur l'objet.
 
+## Mode CAO : pièces aux cotes
+```bash
+forge cao piece.json --sortie <d> [--sans-rendu] [--vues …] [--moteur …] [--taille …]
+```
+La pièce, en millimètres (Z vers le haut) :
+```json
+{"nom": "bride", "densite": 7.85, "cotes": [120, 120, 40],
+ "materiau": {"couleur": "#7d8c99", "rugosite": 0.4, "metal": 0},
+ "corps": {"difference": [
+   {"union": [{"forme": "cylindre", "diametre": 120, "hauteur": 12},
+              {"forme": "cylindre", "diametre": 60, "hauteur": 29, "position": [0, 0, 11]}]},
+   {"forme": "cylindre", "diametre": 36, "hauteur": 50, "position": [0, 0, -5]},
+   {"forme": "cylindre", "diametre": 11, "hauteur": 20, "position": [45, 0, -4], "repete": {"nombre": 6, "angle": 360}}]}}
+```
+- **Formes** : `boite` (`taille` [x, y, z], centrée en X et Y, de z = 0 à z), `cylindre` (`rayon` ou `diametre`, `hauteur`), `cone` (`rayon`, `rayon_haut` ≥ 0, `hauteur`), `sphere` (`rayon`), `tore` (`rayons` [R, r]), `extrusion` (esquisse `points` [[x, y]…] dans le plan XY, montée de `hauteur`), `revolution` (profil `points` [[r, z]…] tourné autour de Z, `angle` 360 par défaut). Dans une esquisse, un point peut être un arc `{"par": [x, y], "vers": [x, y]}` qui part du point précédent ; un arc final qui revient au premier point referme l'esquisse.
+- **Opérations** : `{"union": […]}`, `{"difference": [pièce, outil, outil…]}`, `{"intersection": […]}`, imbriquées à volonté.
+- **Sur tout nœud** : `position` [x, y, z], `rotation` [rx, ry, rz] en degrés (X, puis Y, puis Z, autour de l'origine, avant la position) ; `repete` `{"nombre": n, "pas": [dx, dy, dz]}` (en ligne) ou `{"nombre": n, "angle": 360}` (en couronne autour de Z). Les copies comptent comme autant d'éléments de l'opération parente : six perçages en un seul nœud.
+- **Pièce** : `cotes` [x, y, z] contrôlées à 0,01 mm près (plus la tolérance du maillage), `densite` en g/cm³ (donne la masse), `tolerance` du maillage en mm (0,02 par défaut), `materiau` pour la planche (gris clair mat par défaut).
+- **Sorties** : `<nom>.step` (solide B-rep exact), `<nom>.stl` (binaire, en mm), `<nom>-cao.json` (encombrement, volume, surface, masse, faces, triangles, arêtes ouvertes, tolérance retenue pour les booléens, défauts), puis `<nom>-scene.json` et la planche du pipeline habituel. `--sans-rendu` s'arrête aux trois premiers fichiers. Le `.stl` sert aussi à placer la pièce dans une scène (forme `importe`).
+- **Règle d'or des booléens** : jamais deux faces confondues. Un outil de `difference` dépasse la pièce d'au moins 0,1 mm (un trou traversant part de z = -1 et monte plus haut que la pièce) ; une pièce ajoutée par `union` entre d'au moins 0,1 mm dans l'autre. Le noyau essaie plusieurs tolérances (0,05 à 0,4 mm) et le rapport dit laquelle a servi ; s'il échoue, le message donne le nœud fautif.
+- Préfère `cylindre` (extrusion d'un cercle) à une `revolution` pour un simple cylindre : il passe mieux dans les booléens. Pour un arbre étagé, une `revolution` d'un profil qui longe l'axe convient.
+- Pas de congés ni de chanfreins natifs : un chanfrein se fait par une `revolution` ou une `extrusion` de son profil, un congé par un arc dans l'esquisse. Pas de filetage réel : on modélise le diamètre nominal et on le note.
+
 ## Limites, à dire franchement
 - Ce qui se décompose en volumes est bien reproduit : objets manufacturés, mobilier, architecture, accessoires, armes de jeu stylisées, véhicules simples.
 - Un visage ou un animal réaliste, ou un tissu drapé, reste une approximation, et il faut le dire avant de commencer.
+- Le mode CAO fait des pièces prismatiques et de révolution exactes, pas un logiciel de CAO paramétrique complet (ni assemblages, ni contraintes, ni mise en plan). Dans le `.step`, une intersection entre deux surfaces courbes est approchée à la tolérance retenue, donnée dans le rapport.
 - Pour les personnages et les créatures, la forge sert au prototype (silhouette, proportions, lecture en jeu), pas à l'asset final : un modèle construit par description reste raide face à une référence dessinée. Pour l'asset final, passe au mode quasi final (`forge meshy`) ou à un sculpteur : propose-le sans l'engager. Les objets durs et les décors (armes, boucliers, lanternes, meubles, bâtiments) peuvent être finaux. Une dépense n'a lieu qu'après le « oui » de l'utilisateur, et aucune clé ne s'écrit dans un fichier.
 
 ## Garde-fous

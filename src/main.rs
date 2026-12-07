@@ -3,6 +3,7 @@
 //! Blender ne se pilote qu'en Python : forge embarque son programme Blender, le donne à `blender -b`
 //! avec la scène déjà vérifiée et normalisée, puis contrôle le résultat.
 
+mod cao;
 mod meshy;
 
 use serde_json::{json, Map, Value};
@@ -26,6 +27,11 @@ const AIDE: &str = "Forge 3D (skill blender-forge-prototypages-game) : une scèn
                                                   l'image (clé dans MESHY_API_KEY, crédits payants), la forge
                                                   l'importe, le met à la hauteur, le rend et le contrôle ; la
                                                   scène écrite (forme « importe ») sert aux retouches
+  forge cao       <piece.json> --sortie <dossier> [--sans-rendu] [options de rendu de construit]
+                                                  mode CAO : la pièce décrite en millimètres (primitives,
+                                                  extrusions, révolutions, booléens, répétitions) devient un
+                                                  solide exact, exporté en .step et .stl, mesuré (cotes,
+                                                  volume, masse) puis rendu sur une planche
   forge script                                    affiche le programme Blender embarqué (pour relecture)
 
 Blender 4.2 ou plus : `blender` dans le PATH, ou son chemin dans FORGE_BLENDER.
@@ -459,8 +465,8 @@ fn verifie_forme(c: &mut Constats, ou: &str, o: &Value) {
                 .as_str()
                 .and_then(|f| Path::new(f).extension())
                 .map(|e| e.to_string_lossy().to_lowercase());
-            if !matches!(ext.as_deref(), Some("glb" | "gltf")) {
-                c.err(format!("{ou} : « fichier » chemin d'un .glb ou .gltf (relatif à la scène)"));
+            if !matches!(ext.as_deref(), Some("glb" | "gltf" | "stl")) {
+                c.err(format!("{ou} : « fichier » chemin d'un .glb, .gltf ou .stl (relatif à la scène)"));
             }
             borne(c, ou, "hauteur", o.get("hauteur"), 1e-3, 1e4, false);
         }
@@ -1483,8 +1489,13 @@ fn lance() -> R<u8> {
             ],
             &["sans-texture"],
         ),
+        "cao" => (
+            1,
+            &["sortie", "formats", "vues", "moteur", "taille", "echantillons"],
+            &["sans-rendu"],
+        ),
         "script" => (0, &[], &[]),
-        _ => return usage("commande attendue : verifie, construit, meshy ou script (--help)"),
+        _ => return usage("commande attendue : verifie, construit, meshy, cao ou script (--help)"),
     };
     let mut a = Args {
         positions: Vec::new(),
@@ -1520,6 +1531,7 @@ fn lance() -> R<u8> {
         "verifie" => cmd_verifie(&a),
         "construit" => cmd_construit(&a),
         "meshy" => meshy::cmd_meshy(&a),
+        "cao" => cao::cmd_cao(&a),
         _ => {
             print!("{PROGRAMME_BLENDER}");
             Ok(0)
